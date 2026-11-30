@@ -123,8 +123,37 @@ static void test_ops(void)
     falcon_poly_free(want, 2 * MAX_M);
 }
 
+/* Karatsuba (falcon_fp_mul) gegen die Schulmethode: bitgleich modulo 2^(32 olen), auch wenn das Ergebnis
+ * gerade noch passt und Zwischenwerte überlaufen. */
+static void test_karatsuba(void)
+{
+    static uint32_t rs[MAX_M * 2 * MAX_LEN];
+    for (int i = 0; i < 300; i++) {
+        size_t m = (size_t)1 << (next_u64() % 11); /* 1 bis 1024 */
+        size_t alen = 1 + (size_t)(next_u64() % 4), blen = 1 + (size_t)(next_u64() % 4);
+        if (m >= 256) {
+            alen = 1 + alen / 2;
+            blen = 1 + blen / 3;
+        }
+        random_poly(a, alen, m, 32 * alen - 1);
+        random_poly(b, blen, m, 32 * blen - 1);
+        /* Ergebnisbreite: voll, knapp (ohne Reserve für log m) oder gekürzt. */
+        size_t olen = alen + blen + 1;
+        if (i % 3 == 1) {
+            olen = alen + blen;
+        } else if (i % 3 == 2) {
+            olen = 1 + (size_t)(next_u64() % (alen + blen));
+        }
+        falcon_fp_mul(r, olen, a, alen, b, blen, m);
+        falcon_fp_mul_school(rs, olen, a, alen, b, blen, m);
+        CHECK(memcmp(r, rs, m * olen * sizeof *r) == 0, "Karatsuba wie Schulmethode, Fall %d (m = %zu, %zu x %zu -> %zu)",
+              i, m, alen, blen, olen);
+    }
+}
+
 int main(void)
 {
     test_ops();
+    test_karatsuba();
     return test_summary("fixpoly");
 }

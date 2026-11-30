@@ -407,7 +407,8 @@ typedef struct {
     size_t m;
     uint32_t fg_bits; /* Schranke für die Koeffizienten von f, g auf dieser Tiefe */
     size_t fglen;
-    size_t rlen;     /* reduziertes F, G */
+    uint32_t rbits;  /* Schranke für reduziertes F, G */
+    size_t rlen;
     size_t wlen;     /* F, G während Reduce */
     size_t klen;
     unsigned rounds;
@@ -417,9 +418,11 @@ typedef struct {
 /* Reserve für reduziertes F, G über der Schranke von f, g (gemessen: höchstens 4 Bit darüber). */
 #define REDUCED_SLACK 16
 /* Garantierter Fortschritt je Runde von Reduce: bei m = 2 ist die Kondition 0 (rund 103 Bit je Runde),
- * sonst rund 106 - c/2 mit c bis über 100 (ENTSCHEIDUNGEN_C.md). */
+ * sonst rund 106 - c/2; beim schlechtesten gemessenen c (rund 110) noch 52 Bit (ENTSCHEIDUNGEN_C.md). */
 #define PROGRESS_M2 90
-#define PROGRESS 40
+#define PROGRESS 50
+/* Reserve für k über der Grösse von F' (gemessen: bis 41 Bit darüber, durch die Kondition). */
+#define K_SLACK 64
 
 static uint32_t ceil_log2(size_t m)
 {
@@ -444,17 +447,19 @@ static void plan_levels(level *lv, size_t depth, size_t n, uint64_t norm_bound)
         lv[d].m = m;
         lv[d].fg_bits = (uint32_t)ceil(b) + 1;
         lv[d].fglen = words(lv[d].fg_bits + 2); /* Vorzeichen, und xgcd braucht bits <= 32 len - 2 */
-        lv[d].rlen = words(lv[d].fg_bits + REDUCED_SLACK + 1);
+        lv[d].rbits = lv[d].fg_bits + REDUCED_SLACK;
+        lv[d].rlen = words(lv[d].rbits + 1);
     }
     for (size_t d = 0; d < depth; d++) {
-        uint32_t B = lv[d].fg_bits, lm = ceil_log2(lv[d].m);
-        uint32_t pre = (uint32_t)(32 * lv[d + 1].rlen) + B + lm + 1;  /* lift(F') conj(g) */
-        uint32_t kbits = pre - B / 2 + 64;                            /* k ungefähr F / f, Reserve */
+        uint32_t B = lv[d].fg_bits, lm = ceil_log2(lv[d].m), low = lv[d + 1].rbits;
+        uint32_t pre = low + B + lm + 1;                              /* lift(F') conj(g) */
+        uint32_t kbits = low + lm + K_SLACK;                          /* k ungefähr F / f, also wie F' */
         uint32_t work = kbits + B + lm > pre ? kbits + B + lm : pre;  /* k f passt */
         lv[d].wlen = words(work + 2);
         lv[d].klen = words(kbits + 1);
+        /* Zu entfernen ist ungefähr die Grösse von F' (vor Reduce F' g, danach etwa so gross wie f). */
         uint32_t progress = lv[d].m == 2 ? PROGRESS_M2 : PROGRESS;
-        lv[d].rounds = (pre - B / 2 + progress - 1) / progress + 2;
+        lv[d].rounds = (low + lm + progress - 1) / progress + 2;
     }
 }
 
@@ -477,6 +482,32 @@ static void free_words(uint32_t *p, size_t count)
 static uint32_t le_u64(uint64_t x, uint64_t bound)
 {
     return (uint32_t)(1 - is_neg64((int64_t)bound - (int64_t)x));
+}
+
+/* Oben: F, G in int32_t (je ein Bit „passt“) und Prüfung fG - gF = q, wie check_ntru in ntrugen.c. Einmal
+ * oben genügt: Ein Fehler auf einer tieferen Stufe zeigt sich auch hier. */
+static uint32_t finish_top(int32_t *F, int32_t *G, const uint32_t *Fr, const uint32_t *Gr, const uint32_t *f,
+                           const uint32_t *g, size_t rl, size_t fl, size_t n, int32_t q)
+{
+    size_t pl = rl + fl + 1;
+    uint32_t *fG = alloc_words(n * pl), *gF = alloc_words(n * pl);
+    uint32_t ok = 1;
+    for (size_t i = 0; i < n; i++) {
+        ok &= falcon_fi_to_i32(&F[i], Fr + i * rl, rl) & falcon_fi_to_i32(&G[i], Gr + i * rl, rl);
+    }
+    falcon_fp_mul(fG, pl, f, fl, Gr, rl, n);
+    falcon_fp_mul(gF, pl, g, fl, Fr, rl, n);
+    falcon_fp_sub(fG, fG, gF, pl, n);
+    falcon_fi_from_i32(gF, pl, q);
+    falcon_fi_sub(fG, fG, gF, pl);
+    uint32_t acc = 0;
+    for (size_t i = 0; i < n * pl; i++) {
+        acc |= fG[i];
+    }
+    ok &= (uint32_t)(1 - falcon_ct_nonzero(acc));
+    free_words(fG, n * pl);
+    free_words(gF, n * pl);
+    return ok;
 }
 
 uint32_t falcon_ct_solve_ntru(int32_t *F, int32_t *G, const int32_t *f, const int32_t *g, size_t n, int32_t q,
@@ -540,6 +571,13 @@ uint32_t falcon_ct_solve_ntru(int32_t *F, int32_t *G, const int32_t *f, const in
         falcon_secure_zero(v, sizeof v);
         falcon_secure_zero(prod, sizeof prod);
     }
+    /* Ist der Kandidat schon verworfen (ggT ≠ 1 oder Schranke verletzt), wird nicht weitergerechnet: Das
+     * zeigt nur, dass und auf welcher Stufe ein Kandidat verworfen wird, der nie verwendet wird (Z2).
+     * Spart bei rund einem Viertel der Kandidaten fast die ganze Rechnung. */
+    FALCON_DECLASSIFY(&ok, sizeof ok);
+    if (!ok) {
+        goto done;
+    }
 
     /* Nach oben: F = lift(F') conj(g), G = lift(G') conj(f), dann Reduce. Alg. 6, Z. 8-14. */
     for (size_t d = depth; d > 0; d--) {
@@ -559,27 +597,15 @@ uint32_t falcon_ct_solve_ntru(int32_t *F, int32_t *G, const int32_t *f, const in
         }
         falcon_fp_resize(Fr, up->rlen, Fw, up->wlen, m);
         falcon_fp_resize(Gr, up->rlen, Gw, up->wlen, m);
+        FALCON_DECLASSIFY(&ok, sizeof ok); /* wie oben: nur „verworfen“ */
+        if (!ok) {
+            goto done;
+        }
     }
 
-    /* Ergebnis in int32_t und Prüfung fG - gF = q (wie check_ntru in ntrugen.c). */
-    size_t rl = lv[0].rlen, fl = lv[0].fglen, pl = rl + fl + 1;
-    uint32_t *fG = alloc_words(n * pl), *gF = alloc_words(n * pl);
-    for (size_t i = 0; i < n; i++) {
-        ok &= falcon_fi_to_i32(&F[i], Fr + i * rl, rl) & falcon_fi_to_i32(&G[i], Gr + i * rl, rl);
-    }
-    falcon_fp_mul(fG, pl, fs[0], fl, Gr, rl, n);
-    falcon_fp_mul(gF, pl, gs[0], fl, Fr, rl, n);
-    falcon_fp_sub(fG, fG, gF, pl, n);
-    falcon_fi_from_i32(gF, pl, q);
-    falcon_fi_sub(fG, fG, gF, pl);
-    uint32_t acc = 0;
-    for (size_t i = 0; i < n * pl; i++) {
-        acc |= fG[i];
-    }
-    ok &= (uint32_t)(1 - falcon_ct_nonzero(acc));
+    ok &= finish_top(F, G, Fr, Gr, fs[0], gs[0], lv[0].rlen, lv[0].fglen, n, q);
 
-    free_words(fG, n * pl);
-    free_words(gF, n * pl);
+done:
     for (size_t d = 0; d <= depth; d++) {
         free_words(fs[d], lv[d].m * lv[d].fglen);
         free_words(gs[d], lv[d].m * lv[d].fglen);
