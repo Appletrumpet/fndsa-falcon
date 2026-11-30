@@ -3,7 +3,7 @@
  *
  * Mit 53 Bit verkleinert eine Runde von Reduce (F, G) nur um rund 53 - c/2 Bit, c = log2 der
  * Spanne von |f̂|² + |ĝ|² über die FFT-Werte; mit double-double um rund 106 - c/2 Bit (Messung in
- * ENTSCHEIDUNGEN_C.md). Der Wert ist hi + lo mit |lo| <= ulp(hi) / 2.
+ * der Dokumentation, Ebene 5). Der Wert ist hi + lo mit |lo| <= ulp(hi) / 2.
  *
  * Nur Addition, Multiplikation und Division der Gleitkommaeinheit, ohne Verzweigung (wie sign für
  * Z2). Kein FMA: der Fehler des Produkts kommt aus dem Split nach Dekker, und jede Operation wird

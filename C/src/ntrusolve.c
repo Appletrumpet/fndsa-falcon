@@ -544,7 +544,7 @@ typedef struct {
 /* Reserve für reduziertes F, G über der Schranke von f, g (gemessen: höchstens 4 Bit darüber). */
 #define REDUCED_SLACK 16
 /* Garantierter Fortschritt je Runde von Reduce: bei m = 2 ist die Kondition 0 (rund 103 Bit je Runde),
- * sonst rund 106 - c/2; beim schlechtesten gemessenen c (rund 110) noch 52 Bit (ENTSCHEIDUNGEN_C.md). */
+ * sonst rund 106 - c/2; beim schlechtesten gemessenen c (rund 110) noch 52 Bit (Dokumentation, Ebene 5). */
 #define PROGRESS_M2 90
 #define PROGRESS 50
 /* Reserve für k über der Schranke von F' (gemessen: k bis 41 Bit über dem tatsächlichen F', durch die

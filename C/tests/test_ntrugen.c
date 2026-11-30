@@ -272,7 +272,7 @@ static void test_dd_helpers(void)
 
 /* Falcon-1024, Seed unten, zweiter Kandidat: Mit Reduce in double (53 Bit) stand die Reduktion auf
  * Tiefe 2 still (Kondition von (f, g) über 100 Bit) und solve_ntru scheiterte; mit double-double
- * gelingt sie (ENTSCHEIDUNGEN_C.md). */
+ * gelingt sie (Dokumentation, Ebene 5). */
 static void test_reduce_ill_conditioned(void)
 {
     static const uint8_t seed[48] = {

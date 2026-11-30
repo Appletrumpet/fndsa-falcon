@@ -1,8 +1,5 @@
 .venv/
 __pycache__/
 .pytest_cache/
-.aider*
-specs.txt
-main.md
 build/
 .claude*

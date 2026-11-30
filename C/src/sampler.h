@@ -2,8 +2,6 @@
  * Zufallsquelle und Gauss-verteilte ganze Zahlen.
  *
  * Spec-Referenz: §3.9.3, Alg. 12-15, Tab. 3.1, Tab. 3.2.
- *
- * Stufe 1: wörtliche Portierung, noch nicht konstante Laufzeit (siehe Dokumentation 8.1.7).
  */
 #ifndef FALCON_SAMPLER_H
 #define FALCON_SAMPLER_H
@@ -11,7 +9,7 @@
 #include "params.h"
 #include "sampler_table.h"
 
-/* Zufallsquelle: Python-Objekt mit random_bytes(k). */
+/* Zufallsquelle: random_bytes(ctx, out, k) schreibt k Zufallsbytes nach out. */
 typedef struct {
     void (*random_bytes)(void *ctx, uint8_t *out, size_t k);
     void *ctx;

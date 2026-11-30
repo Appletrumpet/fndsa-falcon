@@ -1,7 +1,7 @@
 /*
  * Referenzfassung von NTRUSolve mit variabler Laufzeit (grosse Ganzzahlen, bigint.c): bis zur Umstellung
  * die Fassung in keygen, jetzt nur noch Testorakel für ntrusolve.c (konstante Laufzeit). Gleiches
- * Verfahren wie Python, aber Reduce in double-double (ENTSCHEIDUNGEN_C.md).
+ * Verfahren wie Python, aber Reduce in double-double (Dokumentation, Ebene 5).
  */
 #include "ref_ntrugen.h"
 

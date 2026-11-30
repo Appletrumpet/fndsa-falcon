@@ -2,8 +2,7 @@
  * Datenstrukturen für Schlüssel und Signaturen.
  *
  * Spec-Referenz: §3.4.3 (PublicKey), §3.11.3 (Signature).
- * Polynome sind in Stufe 1 einheitlich int32_t, wie die Listen ganzer Zahlen
- * in Python.
+ * Polynome sind einheitlich int32_t, wie die Listen ganzer Zahlen in Python.
  */
 #ifndef FALCON_DATATYPES_H
 #define FALCON_DATATYPES_H
@@ -23,8 +22,8 @@ typedef struct {
     double im;
 } falcon_cplx;
 
-/* Knoten des Falcon-Baums (§3.4.2). Stufe 1 bildet die Python-Tupel nach. Die Form hängt nur
- * von n ab: Bei n = 1 ist der Knoten ein Blatt und nur sigma gesetzt. */
+/* Knoten des Falcon-Baums (§3.4.2), nach den Tupeln in Python. Die Form hängt nur von n ab:
+ * Bei n = 1 ist der Knoten ein Blatt und nur sigma gesetzt. */
 typedef struct falcon_tree_node {
     falcon_cplx *ell;
     struct falcon_tree_node *left;

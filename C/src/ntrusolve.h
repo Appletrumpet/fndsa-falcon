@@ -44,7 +44,7 @@ uint32_t falcon_ct_reduce(const uint32_t *f, const uint32_t *g, size_t flen, uin
 
 /* fG - gF = q lösen (Alg. 6) mit konstanter Laufzeit; n = 2^k <= 1024. Die Breiten je Tiefe folgen aus
  * ‖f‖², ‖g‖² <= norm_bound (öffentlich): Auf Tiefe d (m = n / 2^d) gilt für die Koeffizienten der
- * Feldnorm |c| <= (m norm_bound)^(2^(d-1)) (ENTSCHEIDUNGEN_C.md). 1, wenn gelöst: dieselben F, G wie
+ * Feldnorm |c| <= (m norm_bound)^(2^(d-1)) (Dokumentation, Ebene 5). 1, wenn gelöst: dieselben F, G wie
  * falcon_solve_ntru, sofern dort Reduce innerhalb der festen Rundenzahl konvergiert und F, G in int32_t
  * passen. Sonst 0 (keine Lösung, Schranke verletzt, Reduce nicht konvergiert oder Werte zu gross); das
  * Ergebnis ist geheim, der Aufrufer gibt nur dieses Bit frei. */

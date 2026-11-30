@@ -32,7 +32,7 @@ void falcon_round_dd(falcon_big *out, falcon_dd x, int exp);
 
 /* F, G direkt gegen f, g verkleinern (Babai-Reduktion). k wird in double-double (rund 106 Bit)
  * berechnet, nicht wie in Python in double: Je Runde wird (F, G) um rund 106 - c/2 statt 53 - c/2 Bit
- * kleiner (c: Kondition von (f, g), ENTSCHEIDUNGEN_C.md). FALCON_ERR_VALUE, wenn |f̂|² + |ĝ|² nicht
+ * kleiner (c: Kondition von (f, g); Dokumentation, Ebene 5). FALCON_ERR_VALUE, wenn |f̂|² + |ĝ|² nicht
  * endlich positiv ist oder die Bitgrösse von (F, G) über 32 Runden nicht kleiner wird (z. B. ein
  * Koeffizient von mu genau 1/2); solve_ntru scheitert dann. Alg. 7, §4.4.3. */
 int falcon_reduce(const falcon_big *f, const falcon_big *g, falcon_big *F, falcon_big *G, size_t n);
