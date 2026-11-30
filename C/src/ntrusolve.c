@@ -1,0 +1,595 @@
+#include "ntrusolve.h"
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ct.h"
+#include "fft.h"
+#include "fixint.h"
+#include "fixpoly.h"
+#include "poly.h"
+
+static uint32_t mask32(uint32_t bit)
+{
+    return (uint32_t)falcon_ct_mask(bit);
+}
+
+/* r -= x & m */
+static void sub_masked(uint32_t *r, const uint32_t *x, uint32_t m, size_t len)
+{
+    uint64_t borrow = 0;
+    for (size_t i = 0; i < len; i++) {
+        uint64_t d = (uint64_t)r[i] - (x[i] & m) - borrow;
+        r[i] = (uint32_t)d;
+        borrow = (d >> 32) & 1u;
+    }
+}
+
+/* r += x & m */
+static void add_masked(uint32_t *r, const uint32_t *x, uint32_t m, size_t len)
+{
+    uint64_t carry = 0;
+    for (size_t i = 0; i < len; i++) {
+        uint64_t s = (uint64_t)r[i] + (x[i] & m) + carry;
+        r[i] = (uint32_t)s;
+        carry = s >> 32;
+    }
+}
+
+/* r = m ? r / 2 : r (arithmetisch; r gerade). */
+static void half_masked(uint32_t *r, uint32_t m, size_t len)
+{
+    uint32_t top = r[len - 1] & 0x80000000u;
+    for (size_t i = 0; i < len; i++) {
+        uint32_t next = i + 1 < len ? r[i + 1] << 31 : top;
+        uint32_t h = (r[i] >> 1) | next;
+        r[i] = (r[i] & ~m) | (h & m);
+    }
+}
+
+/* r = m ? -r : r */
+static void cond_negate(uint32_t *r, uint32_t m, size_t len)
+{
+    uint64_t carry = m & 1u;
+    for (size_t i = 0; i < len; i++) {
+        uint64_t t = (uint64_t)(r[i] ^ m) + carry;
+        r[i] = (uint32_t)t;
+        carry = t >> 32;
+    }
+}
+
+/* r = m ? a : b */
+static void select_masked(uint32_t *r, const uint32_t *a, const uint32_t *b, uint32_t m, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        r[i] = b[i] ^ (m & (a[i] ^ b[i]));
+    }
+}
+
+/* 1, falls a >= b (beide nicht negativ). */
+static uint32_t geq(const uint32_t *a, const uint32_t *b, size_t len)
+{
+    uint64_t borrow = 0;
+    for (size_t i = 0; i < len; i++) {
+        uint64_t d = (uint64_t)a[i] - b[i] - borrow;
+        borrow = (d >> 32) & 1u;
+    }
+    return (uint32_t)(1 - borrow);
+}
+
+/* Unter der Bedingung m: w /= 2 und (A, B) so anpassen, dass A x + B y = w bleibt. Sind A und B nicht
+ * beide gerade, wird vorher (A, B) durch (A + y, B - x) ersetzt; das ergibt gerade Werte, solange x
+ * und y nicht beide gerade sind. A bleibt in [0, y). */
+static void halve_pair(uint32_t *w, uint32_t *A, uint32_t *B, const uint32_t *x, const uint32_t *y, uint32_t m,
+                       size_t len)
+{
+    uint32_t fix = mask32((A[0] | B[0]) & 1u) & m;
+    add_masked(A, y, fix, len);
+    sub_masked(B, x, fix, len);
+    half_masked(w, m, len);
+    half_masked(A, m, len);
+    half_masked(B, m, len);
+}
+
+uint32_t falcon_ct_xgcd(uint32_t *u, uint32_t *v, const uint32_t *a, const uint32_t *b, size_t len, uint32_t bits)
+{
+    uint32_t uu[FALCON_FI_MAX_LIMBS], vv[FALCON_FI_MAX_LIMBS];
+    uint32_t A[FALCON_FI_MAX_LIMBS], B[FALCON_FI_MAX_LIMBS], C[FALCON_FI_MAX_LIMBS], D[FALCON_FI_MAX_LIMBS];
+
+    /* Invarianten: A a + B b = uu, C a + D b = vv, 0 <= A, C < b, |B|, |D| <= a. */
+    falcon_fi_resize(uu, len, a, len);
+    falcon_fi_resize(vv, len, b, len);
+    falcon_fi_from_i32(A, len, 1);
+    falcon_fi_from_i32(B, len, 0);
+    falcon_fi_from_i32(C, len, 0);
+    falcon_fi_from_i32(D, len, 1);
+
+    /* Je Iteration: sind uu und vv ungerade, das kleinere vom grösseren abziehen; dann das gerade
+     * halbieren. Solange beide ungleich 0 sind, sinkt die Summe der Bitlängen um mindestens 1; nach
+     * 2 bits Iterationen ist eines 0 und das andere der ggT. Danach ändern die Schritte nur noch das
+     * Paar zur 0. */
+    for (uint32_t it = 0; it < 2 * bits; it++) {
+        uint32_t both_odd = uu[0] & vv[0] & 1u;
+        uint32_t ge = geq(uu, vv, len);
+        uint32_t msu = mask32(both_odd & ge), msv = mask32(both_odd & (1 - ge));
+        sub_masked(uu, vv, msu, len);
+        sub_masked(A, C, msu, len);
+        sub_masked(B, D, msu, len);
+        sub_masked(vv, uu, msv, len);
+        sub_masked(C, A, msv, len);
+        sub_masked(D, B, msv, len);
+
+        /* A, C zurück nach [0, b): bei negativem Wert (A, B) += (b, -a). */
+        uint32_t na = mask32(falcon_fi_is_neg(A, len)), nc = mask32(falcon_fi_is_neg(C, len));
+        add_masked(A, b, na, len);
+        sub_masked(B, a, na, len);
+        add_masked(C, b, nc, len);
+        sub_masked(D, a, nc, len);
+
+        uint32_t hu = mask32(1 - (uu[0] & 1u));
+        halve_pair(uu, A, B, a, b, hu, len);
+        halve_pair(vv, C, D, a, b, ~hu, len);
+    }
+
+    /* Ergebnis im Paar, das nicht 0 ist. */
+    uint32_t uz = mask32(falcon_fi_is_zero(uu, len));
+    select_masked(uu, vv, uu, uz, len); /* ggT */
+    select_masked(A, C, A, uz, len);
+    select_masked(B, D, B, uz, len);
+    falcon_fi_from_i32(C, len, 1);
+    sub_masked(uu, C, 0xFFFFFFFFu, len);
+    uint32_t ok = falcon_fi_is_zero(uu, len); /* ggT = 1 */
+    ok &= (a[0] | b[0]) & 1u; /* beide gerade: ggT >= 2 (die Iteration setzt das voraus) */
+
+    /* Kleinstes Paar: ist 2A > b, dann (A, B) -= (b, -a). Ergebnis u = A, v = -B. */
+    falcon_fi_add(C, A, A, len);
+    sub_masked(C, b, 0xFFFFFFFFu, len);
+    uint32_t big = mask32((1 - falcon_fi_is_neg(C, len)) & (1 - falcon_fi_is_zero(C, len)));
+    sub_masked(A, b, big, len);
+    add_masked(B, a, big, len);
+    falcon_fi_resize(u, len, A, len);
+    falcon_fi_neg(v, B, len);
+
+    falcon_secure_zero(uu, sizeof uu); /* Z5 */
+    falcon_secure_zero(vv, sizeof vv);
+    falcon_secure_zero(A, sizeof A);
+    falcon_secure_zero(B, sizeof B);
+    falcon_secure_zero(C, sizeof C);
+    falcon_secure_zero(D, sizeof D);
+    return ok;
+}
+
+/* 1, falls x < 0 (als Zahl mit Vorzeichen). */
+static uint64_t is_neg64(int64_t x)
+{
+    return (uint64_t)x >> 63;
+}
+
+/* Bitlänge von t in festen Schritten. */
+static uint32_t bit_length64(uint64_t t)
+{
+    uint32_t n = 0;
+    for (unsigned k = 32; k > 0; k >>= 1) {
+        uint64_t m = falcon_ct_mask(falcon_ct_nonzero(t >> k));
+        n += (uint32_t)(k & m);
+        t = (t & ~m) | ((t >> k) & m);
+    }
+    return n + (uint32_t)t;
+}
+
+/* t << s für s < 64 in festen Schritten. */
+static uint64_t shl64(uint64_t t, uint32_t s)
+{
+    for (unsigned k = 0; k < 6; k++) {
+        uint64_t m = falcon_ct_mask((s >> k) & 1u);
+        t = (t & ~m) | ((t << (1u << k)) & m);
+    }
+    return t;
+}
+
+static uint64_t shr64(uint64_t t, uint32_t s)
+{
+    for (unsigned k = 0; k < 6; k++) {
+        uint64_t m = falcon_ct_mask((s >> k) & 1u);
+        t = (t & ~m) | ((t >> (1u << k)) & m);
+    }
+    return t;
+}
+
+static double bits_to_double(uint64_t b)
+{
+    double d;
+    memcpy(&d, &b, sizeof d);
+    return d;
+}
+
+static uint64_t double_to_bits(double d)
+{
+    uint64_t b;
+    memcpy(&b, &d, sizeof b);
+    return b;
+}
+
+/* (-1)^neg * t * 2^e für t < 2^53, exakt aus den Bits gebaut; 0, wenn t = 0 oder der Wert unter 2^-1022
+ * läge (wie in falcon_scaled_dd). Exponent über 1023 kommt in Reduce nicht vor. */
+static double make_double(uint64_t t, int64_t e, uint64_t neg)
+{
+    uint32_t bt = bit_length64(t);
+    int64_t E = e + (int64_t)bt - 1;
+    uint64_t normal = falcon_ct_nonzero(t) & (1 - is_neg64(E + 1022));
+    uint64_t mant = shl64(t, (53 - bt) & 63) & (((uint64_t)1 << 52) - 1);
+    uint64_t b = (neg << 63) | ((uint64_t)(E + 1023) << 52) | mant;
+    return bits_to_double(b & falcon_ct_mask(normal));
+}
+
+falcon_dd falcon_ct_scaled_dd(const uint32_t *c, size_t len, uint32_t scale)
+{
+    uint32_t bl = falcon_fi_bit_length(c, len);
+    /* sh = max(bl - 106, 0); T = |c| >> sh = t_hi 2^53 + t_lo. */
+    int64_t d = (int64_t)bl - 106;
+    uint32_t sh = (uint32_t)(d & (int64_t)~falcon_ct_mask(is_neg64(d)));
+    uint64_t t_lo = falcon_fi_abs_bits64(c, len, sh) & (((uint64_t)1 << 53) - 1);
+    uint64_t t_hi = falcon_fi_abs_bits64(c, len, sh + 53);
+    uint64_t neg = falcon_fi_is_neg(c, len);
+    double hi = make_double(t_hi, (int64_t)sh + 53 - (int64_t)scale, neg);
+    double lo = make_double(t_lo, (int64_t)sh - (int64_t)scale, neg);
+    return falcon_dd_quick_two_sum(hi, lo);
+}
+
+/* |d| = m * 2^e mit ganzzahligem m < 2^53 (auch subnormal); Vorzeichen in *neg. */
+static uint64_t split_double(double d, int64_t *e, uint64_t *neg)
+{
+    uint64_t b = double_to_bits(d);
+    uint64_t E = (b >> 52) & 0x7FF;
+    uint64_t normal = falcon_ct_nonzero(E);
+    *neg = b >> 63;
+    *e = (int64_t)E - 1075 + (int64_t)(1 - normal);
+    return (b & (((uint64_t)1 << 52) - 1)) | (normal << 52);
+}
+
+uint32_t falcon_ct_round_dd(uint32_t *k, size_t klen, falcon_dd x, int32_t exp)
+{
+    /* Festkomma mit 128 Nachkommabits: A = floor(|x| 2^(exp + 128)), dann k = floor((A + 2^127) / 2^128)
+     * = floor(|x| 2^exp + 1/2), exakt (floor(floor(y) / N) = floor(y / N)). */
+    uint32_t acc[FALCON_FI_MAX_LIMBS], part[FALCON_FI_MAX_LIMBS];
+    size_t alen = klen + 5;
+    int64_t eh, el;
+    uint64_t nh, nl;
+    uint64_t mh = split_double(x.hi, &eh, &nh);
+    uint64_t ml = split_double(x.lo, &el, &nl);
+
+    /* |hi| 2^(exp + 128) = mh 2^sh. Ist sh < 0, ist |x| 2^exp < 2^-74 und k = 0: Beitrag 0. */
+    int64_t sh = eh + exp + 128;
+    uint64_t sh_neg = is_neg64(sh);
+    uint32_t sh_u = (uint32_t)(sh & (int64_t)~falcon_ct_mask(sh_neg));
+    falcon_fi_set_shifted(acc, alen, (int64_t)(mh & ~falcon_ct_mask(sh_neg)), sh_u);
+    /* |x| 2^exp < 2^(sh - 75), also |k| <= 2^(sh - 75); das passt mit Vorzeichen in klen Wörter, wenn
+     * sh - 75 <= 32 klen - 2. Dann ist auch A < 2^(32 klen + 127) und acc (klen + 5 Wörter) läuft nicht über. */
+    uint32_t fits = (uint32_t)(1 - is_neg64((int64_t)(32 * klen) + 73 - sh));
+
+    /* |lo| 2^(exp + 128) = ml 2^sl; bei sl < 0 abrunden bzw. aufrunden (Bits, die wegfallen). Gleiches
+     * Vorzeichen wie hi: A = H + floor(L); sonst A = H - ceil(L) (|lo| <= ulp(hi) / 2, also A >= 0). */
+    int64_t sl = el + exp + 128;
+    uint64_t sl_neg = is_neg64(sl);
+    uint64_t down = (uint64_t)(-sl) & falcon_ct_mask(sl_neg);
+    uint64_t far = falcon_ct_mask(1 - is_neg64((int64_t)down - 64)); /* down >= 64 */
+    uint64_t fl = shr64(ml, (uint32_t)(down & 63)) & ~far;
+    uint64_t lost = ml ^ shl64(fl, (uint32_t)(down & 63));
+    lost = (lost & ~far) | (ml & far);
+    uint64_t same = falcon_ct_mask(1 - (nh ^ nl)); /* bei lo = 0 ohne Bedeutung */
+    uint64_t lval = (fl + (falcon_ct_nonzero(lost) & ~same)) & falcon_ct_mask(sl_neg);
+    lval |= ml & ~falcon_ct_mask(sl_neg);
+    uint32_t sl_u = (uint32_t)(sl & (int64_t)~falcon_ct_mask(sl_neg));
+    falcon_fi_set_shifted(part, alen, (int64_t)lval, sl_u);
+    falcon_fi_acc(acc, alen, part, alen, (uint32_t)~same);
+
+    /* + 2^127, durch 2^128 teilen (4 Wörter), Vorzeichen von hi. */
+    falcon_fi_from_i32(part, alen, 0);
+    part[3] = 0x80000000u;
+    falcon_fi_add(acc, acc, part, alen);
+    falcon_fi_resize(k, klen, acc + 4, alen - 4);
+    falcon_fi_resize(part, klen, k, klen);
+    falcon_fi_neg(part, part, klen);
+    uint32_t m = (uint32_t)falcon_ct_mask(nh);
+    for (size_t i = 0; i < klen; i++) {
+        k[i] = k[i] ^ (m & (k[i] ^ part[i]));
+    }
+    falcon_secure_zero(acc, sizeof acc); /* Z5 */
+    falcon_secure_zero(part, sizeof part);
+    return fits;
+}
+
+/* Grösste Bitlänge der Koeffizienten von a und b (m zu len Wörtern). */
+static uint32_t max_bits(const uint32_t *a, const uint32_t *b, size_t len, size_t m)
+{
+    uint32_t best = 0;
+    for (size_t i = 0; i < m; i++) {
+        uint32_t x = falcon_fi_bit_length(a + i * len, len), y = falcon_fi_bit_length(b + i * len, len);
+        uint32_t mx = mask32(1 - (uint32_t)is_neg64((int64_t)x - (int64_t)best));
+        best = (best & ~mx) | (x & mx);
+        uint32_t my = mask32(1 - (uint32_t)is_neg64((int64_t)y - (int64_t)best));
+        best = (best & ~my) | (y & my);
+    }
+    return best;
+}
+
+/* max(bits - limit, 0) */
+static uint32_t scale_for(uint32_t bits, uint32_t limit)
+{
+    int64_t d = (int64_t)bits - (int64_t)limit;
+    return (uint32_t)(d & (int64_t)~falcon_ct_mask(is_neg64(d)));
+}
+
+static void fft_scaled_ct(falcon_dd_cplx *out, const uint32_t *a, size_t len, uint32_t scale, size_t m)
+{
+    falcon_dd values[FALCON_MAX_N];
+    for (size_t i = 0; i < m; i++) {
+        values[i] = falcon_ct_scaled_dd(a + i * len, len, scale);
+    }
+    (void)falcon_fft_dd(out, values, m);
+    falcon_secure_zero(values, sizeof values); /* Z5 */
+}
+
+/* k = round((F f* + G g*) / (f f* + g g*)) wie in falcon_reduce; 1, wenn jedes k in klen Wörter passt. */
+static uint32_t compute_k(uint32_t *k, size_t klen, const falcon_dd_cplx *f_hat, const falcon_dd_cplx *g_hat,
+                          const falcon_dd *denom, uint32_t scale_f, const uint32_t *F, const uint32_t *G, size_t Flen,
+                          size_t m)
+{
+    falcon_dd_cplx F_hat[FALCON_MAX_N], G_hat[FALCON_MAX_N];
+    falcon_dd mu[FALCON_MAX_N];
+
+    uint32_t scale_F = scale_for(max_bits(F, G, Flen, m), 500);
+    fft_scaled_ct(F_hat, F, Flen, scale_F, m);
+    fft_scaled_ct(G_hat, G, Flen, scale_F, m);
+    for (size_t i = 0; i < m; i++) {
+        falcon_dd_cplx num = falcon_ddc_add(falcon_ddc_mul(F_hat[i], falcon_ddc_adj(f_hat[i])),
+                                            falcon_ddc_mul(G_hat[i], falcon_ddc_adj(g_hat[i])));
+        F_hat[i].re = falcon_dd_div(num.re, denom[i]); /* F_hat wird zu mu_hat */
+        F_hat[i].im = falcon_dd_div(num.im, denom[i]);
+    }
+    (void)falcon_ifft_dd(mu, F_hat, m);
+
+    int32_t exp = (int32_t)scale_F - (int32_t)scale_f;
+    uint32_t fits = 1;
+    for (size_t i = 0; i < m; i++) {
+        fits &= falcon_ct_round_dd(k + i * klen, klen, mu[i], exp);
+    }
+    falcon_secure_zero(F_hat, sizeof F_hat); /* Z5 */
+    falcon_secure_zero(G_hat, sizeof G_hat);
+    falcon_secure_zero(mu, sizeof mu);
+    return fits;
+}
+
+uint32_t falcon_ct_reduce(const uint32_t *f, const uint32_t *g, size_t flen, uint32_t *F, uint32_t *G, size_t Flen,
+                          size_t klen, size_t m, unsigned rounds, uint32_t *tmp)
+{
+    falcon_dd_cplx f_hat[FALCON_MAX_N], g_hat[FALCON_MAX_N];
+    falcon_dd denom[FALCON_MAX_N];
+    uint32_t *k = tmp, *product = tmp + m * klen;
+
+    uint32_t scale_f = scale_for(max_bits(f, g, flen, m), 350);
+    fft_scaled_ct(f_hat, f, flen, scale_f, m);
+    fft_scaled_ct(g_hat, g, flen, scale_f, m);
+
+    uint32_t ok = 1;
+    for (size_t i = 0; i < m; i++) {
+        denom[i] = falcon_dd_add(falcon_ddc_mul(f_hat[i], falcon_ddc_adj(f_hat[i])).re,
+                                 falcon_ddc_mul(g_hat[i], falcon_ddc_adj(g_hat[i])).re);
+        ok &= (uint32_t)(falcon_ct_lt_double(0.0, denom[i].hi) & falcon_ct_lt_double(denom[i].hi, INFINITY));
+    }
+
+    /* Feste Rundenzahl: F -= k f, G -= k g; nach k = 0 bleiben F, G unverändert. */
+    for (unsigned r = 0; r < rounds; r++) {
+        ok &= compute_k(k, klen, f_hat, g_hat, denom, scale_f, F, G, Flen, m);
+        falcon_fp_mul(product, Flen, k, klen, f, flen, m);
+        falcon_fp_sub(F, F, product, Flen, m);
+        falcon_fp_mul(product, Flen, k, klen, g, flen, m);
+        falcon_fp_sub(G, G, product, Flen, m);
+    }
+    /* Konvergiert: ein weiteres k ist 0. */
+    ok &= compute_k(k, klen, f_hat, g_hat, denom, scale_f, F, G, Flen, m);
+    uint32_t acc = 0;
+    for (size_t i = 0; i < m * klen; i++) {
+        acc |= k[i];
+    }
+    ok &= (uint32_t)(1 - falcon_ct_nonzero(acc));
+
+    falcon_secure_zero(f_hat, sizeof f_hat); /* Z5 */
+    falcon_secure_zero(g_hat, sizeof g_hat);
+    falcon_secure_zero(denom, sizeof denom);
+    falcon_secure_zero(tmp, m * (klen + Flen) * sizeof *tmp);
+    return ok;
+}
+
+/* Breiten und Rundenzahl je Tiefe; alles öffentlich, nur aus n und norm_bound. */
+typedef struct {
+    size_t m;
+    uint32_t fg_bits; /* Schranke für die Koeffizienten von f, g auf dieser Tiefe */
+    size_t fglen;
+    size_t rlen;     /* reduziertes F, G */
+    size_t wlen;     /* F, G während Reduce */
+    size_t klen;
+    unsigned rounds;
+} level;
+
+#define MAX_DEPTH 11
+/* Reserve für reduziertes F, G über der Schranke von f, g (gemessen: höchstens 4 Bit darüber). */
+#define REDUCED_SLACK 16
+/* Garantierter Fortschritt je Runde von Reduce: bei m = 2 ist die Kondition 0 (rund 103 Bit je Runde),
+ * sonst rund 106 - c/2 mit c bis über 100 (ENTSCHEIDUNGEN_C.md). */
+#define PROGRESS_M2 90
+#define PROGRESS 40
+
+static uint32_t ceil_log2(size_t m)
+{
+    uint32_t b = 0;
+    while (((size_t)1 << b) < m) {
+        b++;
+    }
+    return b;
+}
+
+static size_t words(uint32_t bits)
+{
+    return (bits + 31) / 32;
+}
+
+static void plan_levels(level *lv, size_t depth, size_t n, uint64_t norm_bound)
+{
+    for (size_t d = 0; d <= depth; d++) {
+        size_t m = n >> d;
+        /* |c| <= (m N)^(2^(d-1)); +1 gegen Rundung im double. */
+        double b = ldexp(log2((double)m * (double)norm_bound), (int)d - 1);
+        lv[d].m = m;
+        lv[d].fg_bits = (uint32_t)ceil(b) + 1;
+        lv[d].fglen = words(lv[d].fg_bits + 2); /* Vorzeichen, und xgcd braucht bits <= 32 len - 2 */
+        lv[d].rlen = words(lv[d].fg_bits + REDUCED_SLACK + 1);
+    }
+    for (size_t d = 0; d < depth; d++) {
+        uint32_t B = lv[d].fg_bits, lm = ceil_log2(lv[d].m);
+        uint32_t pre = (uint32_t)(32 * lv[d + 1].rlen) + B + lm + 1;  /* lift(F') conj(g) */
+        uint32_t kbits = pre - B / 2 + 64;                            /* k ungefähr F / f, Reserve */
+        uint32_t work = kbits + B + lm > pre ? kbits + B + lm : pre;  /* k f passt */
+        lv[d].wlen = words(work + 2);
+        lv[d].klen = words(kbits + 1);
+        uint32_t progress = lv[d].m == 2 ? PROGRESS_M2 : PROGRESS;
+        lv[d].rounds = (pre - B / 2 + progress - 1) / progress + 2;
+    }
+}
+
+static uint32_t *alloc_words(size_t count)
+{
+    uint32_t *p = calloc(count ? count : 1, sizeof *p);
+    if (p == NULL) {
+        abort(); /* wie bigint.c */
+    }
+    return p;
+}
+
+static void free_words(uint32_t *p, size_t count)
+{
+    falcon_secure_zero(p, count * sizeof *p); /* Z5 */
+    free(p);
+}
+
+/* 1, wenn x <= bound (beide < 2^63). */
+static uint32_t le_u64(uint64_t x, uint64_t bound)
+{
+    return (uint32_t)(1 - is_neg64((int64_t)bound - (int64_t)x));
+}
+
+uint32_t falcon_ct_solve_ntru(int32_t *F, int32_t *G, const int32_t *f, const int32_t *g, size_t n, int32_t q,
+                              uint64_t norm_bound)
+{
+    level lv[MAX_DEPTH];
+    size_t depth = ceil_log2(n);
+    plan_levels(lv, depth, n, norm_bound);
+
+    uint32_t ok = le_u64(falcon_norm_sq(f, n), norm_bound) & le_u64(falcon_norm_sq(g, n), norm_bound);
+
+    /* Feldnormen aller Tiefen. */
+    uint32_t *fs[MAX_DEPTH], *gs[MAX_DEPTH];
+    for (size_t d = 0; d <= depth; d++) {
+        fs[d] = alloc_words(lv[d].m * lv[d].fglen);
+        gs[d] = alloc_words(lv[d].m * lv[d].fglen);
+    }
+    falcon_fp_from_ints(fs[0], lv[0].fglen, f, n);
+    falcon_fp_from_ints(gs[0], lv[0].fglen, g, n);
+    for (size_t d = 0; d < depth; d++) {
+        falcon_fp_field_norm(fs[d + 1], lv[d + 1].fglen, fs[d], lv[d].fglen, lv[d].m);
+        falcon_fp_field_norm(gs[d + 1], lv[d + 1].fglen, gs[d], lv[d].fglen, lv[d].m);
+    }
+
+    /* Grösste Puffer über alle Tiefen. */
+    size_t max_r = 0, max_w = 0, max_tmp = 0, max_conj = 0;
+    for (size_t d = 0; d <= depth; d++) {
+        size_t r = lv[d].m * lv[d].rlen;
+        max_r = r > max_r ? r : max_r;
+        if (d < depth) {
+            size_t w = lv[d].m * lv[d].wlen, t = lv[d].m * (lv[d].wlen + lv[d].klen);
+            size_t c = lv[d].m * (lv[d].fglen > lv[d + 1].rlen ? lv[d].fglen : lv[d + 1].rlen);
+            max_w = w > max_w ? w : max_w;
+            max_tmp = t > max_tmp ? t : max_tmp;
+            max_conj = c > max_conj ? c : max_conj;
+        }
+    }
+    uint32_t *Fr = alloc_words(max_r), *Gr = alloc_words(max_r);
+    uint32_t *Fw = alloc_words(max_w), *Gw = alloc_words(max_w);
+    uint32_t *lift = alloc_words(max_conj), *conj = alloc_words(max_conj), *tmp = alloc_words(max_tmp);
+
+    /* Unten (m = 1): xgcd der Beträge, F = v q, G = u q. Vorzeichen wie falcon_xgcd: u a - v b = 1 mit
+     * u = sign(a) u0, v = sign(b) v0, wenn u0 |a| - v0 |b| = 1. */
+    {
+        size_t len = lv[depth].fglen;
+        uint32_t *a = lift, *b = conj, u[FALCON_FI_MAX_LIMBS], v[FALCON_FI_MAX_LIMBS], qq[1], prod[FALCON_FI_MAX_LIMBS + 1];
+        uint32_t sa = mask32(falcon_fi_is_neg(fs[depth], len)), sb = mask32(falcon_fi_is_neg(gs[depth], len));
+        memcpy(a, fs[depth], len * sizeof *a);
+        memcpy(b, gs[depth], len * sizeof *b);
+        cond_negate(a, sa, len);
+        cond_negate(b, sb, len);
+        ok &= falcon_ct_xgcd(u, v, a, b, len, lv[depth].fg_bits);
+        cond_negate(u, sa, len);
+        cond_negate(v, sb, len);
+        qq[0] = (uint32_t)q;
+        falcon_fi_mul_signed(prod, v, len, qq, 1);
+        falcon_fi_resize(Fr, lv[depth].rlen, prod, len + 1);
+        falcon_fi_mul_signed(prod, u, len, qq, 1);
+        falcon_fi_resize(Gr, lv[depth].rlen, prod, len + 1);
+        falcon_secure_zero(u, sizeof u);
+        falcon_secure_zero(v, sizeof v);
+        falcon_secure_zero(prod, sizeof prod);
+    }
+
+    /* Nach oben: F = lift(F') conj(g), G = lift(G') conj(f), dann Reduce. Alg. 6, Z. 8-14. */
+    for (size_t d = depth; d > 0; d--) {
+        const level *up = &lv[d - 1], *low = &lv[d];
+        size_t m = up->m;
+        falcon_fp_lift(lift, low->rlen, Fr, low->rlen, m / 2);
+        falcon_fp_galois_conjugate(conj, up->fglen, gs[d - 1], up->fglen, m);
+        falcon_fp_mul(Fw, up->wlen, lift, low->rlen, conj, up->fglen, m);
+        falcon_fp_lift(lift, low->rlen, Gr, low->rlen, m / 2);
+        falcon_fp_galois_conjugate(conj, up->fglen, fs[d - 1], up->fglen, m);
+        falcon_fp_mul(Gw, up->wlen, lift, low->rlen, conj, up->fglen, m);
+
+        ok &= falcon_ct_reduce(fs[d - 1], gs[d - 1], up->fglen, Fw, Gw, up->wlen, up->klen, m, up->rounds, tmp);
+        for (size_t i = 0; i < m; i++) {
+            ok &= falcon_fi_fits(Fw + i * up->wlen, up->wlen, up->rlen);
+            ok &= falcon_fi_fits(Gw + i * up->wlen, up->wlen, up->rlen);
+        }
+        falcon_fp_resize(Fr, up->rlen, Fw, up->wlen, m);
+        falcon_fp_resize(Gr, up->rlen, Gw, up->wlen, m);
+    }
+
+    /* Ergebnis in int32_t und Prüfung fG - gF = q (wie check_ntru in ntrugen.c). */
+    size_t rl = lv[0].rlen, fl = lv[0].fglen, pl = rl + fl + 1;
+    uint32_t *fG = alloc_words(n * pl), *gF = alloc_words(n * pl);
+    for (size_t i = 0; i < n; i++) {
+        ok &= falcon_fi_to_i32(&F[i], Fr + i * rl, rl) & falcon_fi_to_i32(&G[i], Gr + i * rl, rl);
+    }
+    falcon_fp_mul(fG, pl, fs[0], fl, Gr, rl, n);
+    falcon_fp_mul(gF, pl, gs[0], fl, Fr, rl, n);
+    falcon_fp_sub(fG, fG, gF, pl, n);
+    falcon_fi_from_i32(gF, pl, q);
+    falcon_fi_sub(fG, fG, gF, pl);
+    uint32_t acc = 0;
+    for (size_t i = 0; i < n * pl; i++) {
+        acc |= fG[i];
+    }
+    ok &= (uint32_t)(1 - falcon_ct_nonzero(acc));
+
+    free_words(fG, n * pl);
+    free_words(gF, n * pl);
+    for (size_t d = 0; d <= depth; d++) {
+        free_words(fs[d], lv[d].m * lv[d].fglen);
+        free_words(gs[d], lv[d].m * lv[d].fglen);
+    }
+    free_words(Fr, max_r);
+    free_words(Gr, max_r);
+    free_words(Fw, max_w);
+    free_words(Gw, max_w);
+    free_words(lift, max_conj);
+    free_words(conj, max_conj);
+    free_words(tmp, max_tmp);
+    return ok;
+}
