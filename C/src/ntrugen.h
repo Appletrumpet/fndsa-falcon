@@ -10,6 +10,7 @@
 
 #include "bigint.h"
 #include "datatypes.h"
+#include "dd.h"
 #include "sampler.h"
 
 /* f, g, F, G ziehen, prüfen, lösen; bei Misserfolg Neustart. FALCON_ERR_KEYGEN nach 5000 Versuchen. Alg. 5. */
@@ -33,15 +34,19 @@ int falcon_field_norm(falcon_big *out, const falcon_big *a, size_t n);
 /* (d, u, v) mit u*a - v*b = d = gcd(a, b). Alg. 6, Z. 2. */
 void falcon_xgcd(falcon_big *d, falcon_big *u, falcon_big *v, const falcon_big *a, const falcon_big *b);
 
-/* c * 2^(-scale) als double, aus den obersten 53 Bit von c, aufgerundet bei gesetztem nächstem Bit. */
-double falcon_scaled_float(const falcon_big *c, size_t scale);
+/* c * 2^(-scale) als double-double: |c| auf die obersten 106 Bit abgeschnitten (exakt dargestellt),
+ * mit dem Vorzeichen von c; hi und lo einzeln 0, wenn sie unter 2^-1022 lägen. Für Reduce. */
+falcon_dd falcon_scaled_dd(const falcon_big *c, size_t scale);
 
-/* round(x * 2^exp) als ganze Zahl; 0 für x = 0 und nicht endliche x. */
-void falcon_round_scaled_float(falcon_big *out, double x, int exp);
+/* x * 2^exp auf die nächste ganze Zahl gerundet, exakt, Hälften vom Nullpunkt weg; x normalisiert
+ * und endlich. Für Reduce. */
+void falcon_round_dd(falcon_big *out, falcon_dd x, int exp);
 
-/* F, G direkt gegen f, g verkleinern (Babai-Reduktion). Wie in Python: FALCON_ERR_VALUE, wenn
- * |f̂|² + |ĝ|² nicht endlich positiv ist oder die Bitgrösse von (F, G) über 32 Runden nicht
- * kleiner wird (z. B. ein Koeffizient von mu genau 1/2); solve_ntru scheitert dann. Alg. 7, §4.4.3. */
+/* F, G direkt gegen f, g verkleinern (Babai-Reduktion). k wird in double-double (rund 106 Bit)
+ * berechnet, nicht wie in Python in double: Je Runde wird (F, G) um rund 106 - c/2 statt 53 - c/2 Bit
+ * kleiner (c: Kondition von (f, g), ENTSCHEIDUNGEN_C.md). FALCON_ERR_VALUE, wenn |f̂|² + |ĝ|² nicht
+ * endlich positiv ist oder die Bitgrösse von (F, G) über 32 Runden nicht kleiner wird (z. B. ein
+ * Koeffizient von mu genau 1/2); solve_ntru scheitert dann. Alg. 7, §4.4.3. */
 int falcon_reduce(const falcon_big *f, const falcon_big *g, falcon_big *F, falcon_big *G, size_t n);
 
 /* G aus der NTRU-Gleichung, zentriert. FALCON_ERR_VALUE, wenn f nicht invertierbar ist. Gl. 3.35. */

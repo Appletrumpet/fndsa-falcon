@@ -12,6 +12,7 @@
 
 #include "bigint.h"
 #include "datatypes.h"
+#include "dd.h"
 #include "sampler.h"
 #include "shake256.h"
 
@@ -55,6 +56,19 @@ falcon_params vec_params(const vec_file *v);
 void vec_big(const vec_file *v, const char *field, falcon_big *dst);
 size_t vec_big_list(const vec_file *v, const char *field, falcon_big *dst, size_t cap);
 int big_list_equal(const falcon_big *a, const falcon_big *b, size_t n);
+
+/* Gleitkomma exakt als grosse Zahl: out = x * 2^TEST_EXACT_SCALE (gross genug für alle normalen
+ * double, Exponent ab -1074). Für Tests, die Ergebnisse exakt nachrechnen. */
+#define TEST_EXACT_SCALE 1200
+void double_to_big(falcon_big *out, double x);
+void dd_to_big(falcon_big *out, falcon_dd x);
+/* |got - want| * 2^bits <= |want|; beide mit derselben Skalierung. Ist want = 0, muss got = 0 sein. */
+int rel_error_ok(const falcon_big *got, const falcon_big *want, size_t bits);
+
+/* Ganze Zahlen fester Breite (fixint.h, Zweierkomplement mit len Wörtern) und falcon_big.
+ * big_to_fi kürzt modulo 2^(32 len). */
+void fi_to_big(falcon_big *out, const uint32_t *x, size_t len);
+void big_to_fi(uint32_t *x, size_t len, const falcon_big *a);
 
 /* Falcon-Baum aus den Token einer Vektordatei aufbauen; liefert n. */
 size_t vec_tree(const vec_file *v, const char *field, falcon_tree *t);

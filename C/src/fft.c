@@ -1,6 +1,7 @@
 #include "fft.h"
 
 #include "cplx.h"
+#include "fft_dd_table.h"
 #include "fft_table.h"
 
 static int valid_length(size_t n)
@@ -58,6 +59,64 @@ int falcon_ifft(double *out, const falcon_cplx *a_hat, size_t n)
     }
     ifft_rec(out, 1, a_hat, tmp, n);
     falcon_secure_zero(tmp, sizeof tmp); /* Z5: Zwischenwerte können geheim sein */
+    return FALCON_OK;
+}
+
+static void fft_dd_rec(falcon_dd_cplx *out, const falcon_dd *a, size_t stride, size_t n)
+{
+    if (n == 1) {
+        out[0].re = a[0];
+        out[0].im = falcon_dd_from_double(0.0);
+        return;
+    }
+    size_t h = n / 2;
+    fft_dd_rec(out, a, 2 * stride, h);
+    fft_dd_rec(out + h, a + stride, 2 * stride, h);
+    for (size_t k = 0; k < h; k++) {
+        falcon_dd_cplx v0 = out[k];
+        falcon_dd_cplx t = falcon_ddc_mul(FALCON_ZETAS_DD[h + k], out[k + h]);
+        out[k] = falcon_ddc_add(v0, t);
+        out[k + h] = falcon_ddc_sub(v0, t);
+    }
+}
+
+int falcon_fft_dd(falcon_dd_cplx *out, const falcon_dd *a, size_t n)
+{
+    if (!valid_length(n)) {
+        return FALCON_ERR_VALUE;
+    }
+    fft_dd_rec(out, a, 1, n);
+    return FALCON_OK;
+}
+
+/* tmp bietet Platz für 2n Werte. */
+static void ifft_dd_rec(falcon_dd *out, size_t stride, const falcon_dd_cplx *a, falcon_dd_cplx *tmp, size_t n)
+{
+    if (n == 1) {
+        out[0] = a[0].re;
+        return;
+    }
+    size_t h = n / 2;
+    for (size_t k = 0; k < h; k++) {
+        falcon_dd_cplx x = a[k];
+        falcon_dd_cplx y = a[k + h];
+        tmp[k] = falcon_ddc_half(falcon_ddc_add(x, y));
+        falcon_dd_cplx z = falcon_ddc_adj(FALCON_ZETAS_DD[h + k]);
+        tmp[k + h] = falcon_ddc_half(falcon_ddc_mul(falcon_ddc_sub(x, y), z));
+    }
+    ifft_dd_rec(out, 2 * stride, tmp, tmp + n, h);
+    ifft_dd_rec(out + stride, 2 * stride, tmp + h, tmp + n, h);
+}
+
+int falcon_ifft_dd(falcon_dd *out, const falcon_dd_cplx *a_hat, size_t n)
+{
+    falcon_dd_cplx tmp[2 * FALCON_MAX_N];
+
+    if (!valid_length(n)) {
+        return FALCON_ERR_VALUE;
+    }
+    ifft_dd_rec(out, 1, a_hat, tmp, n);
+    falcon_secure_zero(tmp, sizeof tmp); /* Z5: Zwischenwerte sind in keygen geheim */
     return FALCON_OK;
 }
 

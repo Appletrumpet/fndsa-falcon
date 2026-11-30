@@ -278,71 +278,70 @@ void falcon_xgcd(falcon_big *d, falcon_big *u, falcon_big *v, const falcon_big *
     }
 }
 
-double falcon_scaled_float(const falcon_big *c, size_t scale)
+falcon_dd falcon_scaled_dd(const falcon_big *c, size_t scale)
 {
-    if (falcon_big_is_zero(c)) {
-        return 0.0;
-    }
     size_t bl = falcon_big_bit_length(c);
+    if (bl == 0) {
+        return falcon_dd_from_double(0.0);
+    }
+    /* T = |c| >> sh < 2^106, als t_hi * 2^53 + t_lo; beide Teile sind als double exakt. */
+    size_t sh = bl > 106 ? bl - 106 : 0;
+    uint64_t t_lo = falcon_big_low64_shr(c, sh) & (((uint64_t)1 << 53) - 1);
+    uint64_t t_hi = falcon_big_low64_shr(c, sh + 53);
     double sign = c->neg ? -1.0 : 1.0;
-
-    if (bl <= 53) {
-        double value = (double)falcon_big_low64_shr(c, 0);
-        return ldexp(sign * value, -(int)scale);
-    }
-
-    /* Bewusst keine Umwandlung aus einer Bibliothek: eigene Rundung wie in Python. */
-    size_t shift = bl - 53;
-    uint64_t mant = falcon_big_low64_shr(c, shift);
-    if (falcon_big_get_bit(c, shift - 1)) {
-        mant += 1;
-        if (mant == ((uint64_t)1 << 53)) {
-            mant >>= 1;
-            shift += 1;
-        }
-    }
-    return ldexp(sign * (double)mant, (int)shift - (int)scale);
+    double hi = ldexp(sign * (double)t_hi, (int)(sh + 53) - (int)scale);
+    double lo = ldexp(sign * (double)t_lo, (int)sh - (int)scale);
+    /* Unter 2^-1022 (subnormal) wird 0 gesetzt: so ist jeder Teil exakt (t_hi, t_lo haben höchstens
+     * 53 Bit), und die Fassung mit konstanter Laufzeit braucht keine Rundung ins Subnormale. */
+    hi = fabs(hi) < 0x1p-1022 ? 0.0 : hi;
+    lo = fabs(lo) < 0x1p-1022 ? 0.0 : lo;
+    return falcon_dd_quick_two_sum(hi, lo); /* |hi| >= |lo| oder hi = 0: exakt */
 }
 
-void falcon_round_scaled_float(falcon_big *out, double x, int exp)
+void falcon_round_dd(falcon_big *out, falcon_dd x, int exp)
 {
-    if (x == 0.0 || !isfinite(x)) {
-        falcon_big_set_i64(out, 0);
+    if (x.hi == 0.0) {
+        falcon_big_set_i64(out, 0); /* normalisiert: dann auch lo = 0 */
         return;
     }
-
-    int e;
-    double m = frexp(x, &e);
-    /* m * 2^53 ist exakt und ganzzahlig. */
-    int64_t m_int = (int64_t)llrint(m * 0x1p53);
-    if (m_int == 0) {
-        falcon_big_set_i64(out, 0);
-        return;
+    /* x * 2^exp = (mh * 2^eh + ml * 2^el) * 2^exp mit ganzzahligen Mantissen von 53 Bit. */
+    int eh, el = 0;
+    int64_t mh = (int64_t)ldexp(frexp(x.hi, &eh), 53);
+    int64_t ml = 0;
+    if (x.lo != 0.0) {
+        ml = (int64_t)ldexp(frexp(x.lo, &el), 53);
     }
-    if (m_int == ((int64_t)1 << 53) || m_int == -((int64_t)1 << 53)) {
-        m_int /= 2;
-        e += 1;
-    }
+    eh -= 53;
+    el -= 53;
+    int low = (ml != 0 && el < eh) ? el : eh;
 
-    int shift = e + exp - 53;
+    falcon_big v, t;
+    falcon_big_init(&v);
+    falcon_big_init(&t);
+    falcon_big_set_i64(&v, mh);
+    falcon_big_shl(&v, &v, (size_t)(eh - low));
+    falcon_big_set_i64(&t, ml);
+    falcon_big_shl(&t, &t, (size_t)(ml != 0 ? el - low : 0));
+    falcon_big_add(&v, &v, &t);
+
+    /* Wert = v * 2^shift; für shift < 0 Betrag runden: floor((|v| + 2^(-shift-1)) / 2^-shift). */
+    int shift = low + exp;
     if (shift >= 0) {
-        falcon_big value;
-        falcon_big_init(&value);
-        falcon_big_set_i64(&value, m_int);
-        falcon_big_shl(out, &value, (size_t)shift);
-        falcon_big_free(&value);
-        return;
+        falcon_big_shl(out, &v, (size_t)shift);
+    } else {
+        int neg = v.neg;
+        size_t down = (size_t)(-shift);
+        falcon_big_set_i64(&t, 1);
+        falcon_big_shl(&t, &t, down - 1);
+        v.neg = 0;
+        falcon_big_add(&v, &v, &t);
+        falcon_big_shr_abs(out, &v, down);
+        if (neg) {
+            falcon_big_neg(out, out);
+        }
     }
-
-    /* Für -shift >= 54 ist das Ergebnis 0 (m_int < 2^53); so bleibt die Schiebeweite gültig. */
-    if (-shift >= 54) {
-        falcon_big_set_i64(out, 0);
-        return;
-    }
-    uint64_t denom = (uint64_t)1 << (unsigned)(-shift);
-    uint64_t a = m_int < 0 ? (uint64_t)(-m_int) : (uint64_t)m_int;
-    uint64_t q = (a + denom / 2) / denom;
-    falcon_big_set_i64(out, m_int < 0 ? -(int64_t)q : (int64_t)q);
+    falcon_big_free(&v);
+    falcon_big_free(&t);
 }
 
 #define REDUCE_MAX_STALL 32
@@ -363,21 +362,21 @@ static size_t max_bit(const falcon_big *a, const falcon_big *b, size_t n)
     return m;
 }
 
-static void fft_scaled(falcon_cplx *out, const falcon_big *a, size_t scale, size_t n)
+static void fft_scaled(falcon_dd_cplx *out, const falcon_big *a, size_t scale, size_t n)
 {
-    double values[FALCON_MAX_N];
+    falcon_dd values[FALCON_MAX_N];
     for (size_t i = 0; i < n; i++) {
-        values[i] = falcon_scaled_float(&a[i], scale);
+        values[i] = falcon_scaled_dd(&a[i], scale);
     }
-    (void)falcon_fft(out, values, n);
+    (void)falcon_fft_dd(out, values, n);
     falcon_secure_zero(values, sizeof values); /* Z5 */
 }
 
 int falcon_reduce(const falcon_big *f, const falcon_big *g, falcon_big *F, falcon_big *G, size_t n)
 {
-    falcon_cplx f_hat[FALCON_MAX_N], g_hat[FALCON_MAX_N];
-    falcon_cplx F_hat[FALCON_MAX_N], G_hat[FALCON_MAX_N], mu_hat[FALCON_MAX_N];
-    double denom[FALCON_MAX_N], mu[FALCON_MAX_N];
+    falcon_dd_cplx f_hat[FALCON_MAX_N], g_hat[FALCON_MAX_N];
+    falcon_dd_cplx F_hat[FALCON_MAX_N], G_hat[FALCON_MAX_N], mu_hat[FALCON_MAX_N];
+    falcon_dd denom[FALCON_MAX_N], mu[FALCON_MAX_N];
 
     size_t bits_fg = max_bit(f, g, n);
     if (n == 0 || bits_fg == 0) {
@@ -390,9 +389,9 @@ int falcon_reduce(const falcon_big *f, const falcon_big *g, falcon_big *F, falco
     fft_scaled(g_hat, g, scale_f, n);
 
     for (size_t i = 0; i < n; i++) {
-        double d = falcon_c_add(falcon_c_mul(f_hat[i], falcon_c_adj(f_hat[i])),
-                                falcon_c_mul(g_hat[i], falcon_c_adj(g_hat[i]))).re;
-        if (!isfinite(d) || d <= 0.0) {
+        falcon_dd d = falcon_dd_add(falcon_ddc_mul(f_hat[i], falcon_ddc_adj(f_hat[i])).re,
+                                    falcon_ddc_mul(g_hat[i], falcon_ddc_adj(g_hat[i])).re);
+        if (!isfinite(d.hi) || d.hi <= 0.0) {
             falcon_secure_zero(f_hat, sizeof f_hat); /* Z5 */
             falcon_secure_zero(g_hat, sizeof g_hat);
             falcon_secure_zero(denom, sizeof denom);
@@ -425,17 +424,17 @@ int falcon_reduce(const falcon_big *f, const falcon_big *g, falcon_big *F, falco
         fft_scaled(G_hat, G, scale_F, n);
 
         for (size_t i = 0; i < n; i++) {
-            falcon_cplx num = falcon_c_add(falcon_c_mul(F_hat[i], falcon_c_adj(f_hat[i])),
-                                           falcon_c_mul(G_hat[i], falcon_c_adj(g_hat[i])));
-            mu_hat[i].re = num.re / denom[i];
-            mu_hat[i].im = num.im / denom[i];
+            falcon_dd_cplx num = falcon_ddc_add(falcon_ddc_mul(F_hat[i], falcon_ddc_adj(f_hat[i])),
+                                                falcon_ddc_mul(G_hat[i], falcon_ddc_adj(g_hat[i])));
+            mu_hat[i].re = falcon_dd_div(num.re, denom[i]);
+            mu_hat[i].im = falcon_dd_div(num.im, denom[i]);
         }
-        (void)falcon_ifft(mu, mu_hat, n);
+        (void)falcon_ifft_dd(mu, mu_hat, n);
 
         int exp = (int)scale_F - (int)scale_f;
         int all_zero = 1;
         for (size_t i = 0; i < n; i++) {
-            falcon_round_scaled_float(&k[i], mu[i], exp);
+            falcon_round_dd(&k[i], mu[i], exp);
             all_zero &= falcon_big_is_zero(&k[i]);
         }
         if (all_zero) {

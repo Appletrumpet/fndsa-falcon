@@ -1,6 +1,7 @@
 #include "vectors.h"
 
 #include <errno.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -444,4 +445,84 @@ int test_summary(const char *name)
 {
     printf("%-14s %8d Prüfungen, %d Fehler\n", name, test_checks, test_failures);
     return test_failures == 0 ? 0 : 1;
+}
+
+void double_to_big(falcon_big *out, double x)
+{
+    falcon_big m;
+    int e;
+
+    falcon_big_init(&m);
+    if (x == 0.0) {
+        falcon_big_set_i64(out, 0);
+        falcon_big_free(&m);
+        return;
+    }
+    double frac = frexp(x, &e);
+    falcon_big_set_i64(&m, (int64_t)ldexp(frac, 53));
+    falcon_big_shl(out, &m, (size_t)(e - 53 + TEST_EXACT_SCALE));
+    falcon_big_free(&m);
+}
+
+void dd_to_big(falcon_big *out, falcon_dd x)
+{
+    falcon_big lo;
+
+    falcon_big_init(&lo);
+    double_to_big(out, x.hi);
+    double_to_big(&lo, x.lo);
+    falcon_big_add(out, out, &lo);
+    falcon_big_free(&lo);
+}
+
+int rel_error_ok(const falcon_big *got, const falcon_big *want, size_t bits)
+{
+    falcon_big diff, bound;
+    int ok;
+
+    falcon_big_init(&diff);
+    falcon_big_init(&bound);
+    falcon_big_sub(&diff, got, want);
+    diff.neg = 0;
+    falcon_big_shl(&diff, &diff, bits);
+    falcon_big_copy(&bound, want);
+    bound.neg = 0;
+    ok = falcon_big_cmp(&diff, &bound) <= 0;
+    falcon_big_free(&diff);
+    falcon_big_free(&bound);
+    return ok;
+}
+
+void fi_to_big(falcon_big *out, const uint32_t *x, size_t len)
+{
+    falcon_big w;
+    falcon_big_init(&w);
+    falcon_big_set_i64(out, 0);
+    for (size_t i = len; i > 0; i--) {
+        falcon_big_shl(out, out, 32);
+        falcon_big_set_i64(&w, x[i - 1]);
+        falcon_big_add(out, out, &w);
+    }
+    if (x[len - 1] >> 31) {
+        falcon_big_set_i64(&w, 1);
+        falcon_big_shl(&w, &w, 32 * len);
+        falcon_big_sub(out, out, &w);
+    }
+    falcon_big_free(&w);
+}
+
+void big_to_fi(uint32_t *x, size_t len, const falcon_big *a)
+{
+    /* Betrag wortweise, dann bei negativem a das Zweierkomplement bilden. */
+    for (size_t i = 0; i < len; i++) {
+        x[i] = i < a->len ? a->limb[i] : 0;
+    }
+    if (a->neg) {
+        uint64_t carry = 1;
+        for (size_t i = 0; i < len; i++) {
+            uint64_t s = (uint64_t)(uint32_t)~x[i] + carry;
+            x[i] = (uint32_t)s;
+            carry = s >> 32;
+        }
+    }
 }
