@@ -5,6 +5,7 @@
 #include "cplx.h"
 #include "fft.h"
 #include "modq.h"
+#include "ntrusolve.h"
 #include "poly.h"
 
 #define MAX_ATTEMPTS 5000
@@ -14,42 +15,31 @@ int falcon_generate_ntru_keys(int32_t *f, int32_t *g, int32_t *F, int32_t *G, co
 {
     double gs_bound = 1.17 * sqrt((double)p->q);
     size_t n = p->n;
-    falcon_big *bf = falcon_poly_new(n), *bg = falcon_poly_new(n);
-    falcon_big *bF = falcon_poly_new(n), *bG = falcon_poly_new(n);
     int result = FALCON_ERR_KEYGEN;
 
+    /* Konstante Laufzeit (Z2): Jede Prüfung ergibt ein geheimes Bit; nur „Kandidat verwerfen ja/nein“
+     * wird freigegeben, der verworfene Kandidat wird nie verwendet. NTRUSolve über ntrusolve.c. */
     for (int attempt = 0; attempt < MAX_ATTEMPTS; attempt++) {
         if (falcon_sample_short_poly(f, p, rng) != FALCON_OK
             || falcon_sample_short_poly(g, p, rng) != FALCON_OK) {
             result = FALCON_ERR_VALUE;
             break;
         }
-        if (falcon_is_invertible_mod_q(f, n) != 1) {
+        /* gamma <= Schranke sichert auch ‖f‖² + ‖g‖² <= 1,17² q, die Schranke von ntrusolve. */
+        uint64_t good = (uint64_t)(falcon_is_invertible_mod_q(f, n) == 1);
+        good &= falcon_ct_le_double(falcon_gram_schmidt_norm(f, g, n, p), gs_bound);
+        FALCON_DECLASSIFY(&good, sizeof good);
+        if (!good) {
             continue;
         }
-        double gamma = falcon_gram_schmidt_norm(f, g, n, p);
-        if (!isfinite(gamma) || gamma > gs_bound) {
-            continue;
-        }
-        falcon_poly_from_ints(bf, f, n);
-        falcon_poly_from_ints(bg, g, n);
-        if (falcon_solve_ntru(bF, bG, bf, bg, n, p) != FALCON_OK) {
-            continue;
-        }
-        int fits = 1;
-        for (size_t i = 0; i < n; i++) {
-            fits &= falcon_big_to_i32(&bF[i], &F[i]) & falcon_big_to_i32(&bG[i], &G[i]);
-        }
-        if (!fits) {
-            continue; /* In Python unbeschränkt; reduzierte F, G sind klein. */
+        uint32_t solved = falcon_ct_solve_ntru(F, G, f, g, n, p->q, FALCON_KEYGEN_NORM_BOUND);
+        FALCON_DECLASSIFY(&solved, sizeof solved);
+        if (!solved) {
+            continue; /* auch: F, G passen nicht in int32_t (in Python unbeschränkt) */
         }
         result = FALCON_OK;
         break;
     }
-    falcon_poly_free(bf, n);
-    falcon_poly_free(bg, n);
-    falcon_poly_free(bF, n);
-    falcon_poly_free(bG, n);
     return result;
 }
 
@@ -77,7 +67,9 @@ double falcon_gram_schmidt_norm(const int32_t *f, const int32_t *g, size_t n, co
 {
     double values[FALCON_MAX_N];
     falcon_cplx fh[FALCON_MAX_N], gh[FALCON_MAX_N];
-    double first = sqrt((double)(falcon_norm_sq(f, n) + falcon_norm_sq(g, n)));
+    /* __builtin_sqrt wie in tree.c: sonst ruft gcc mit -O0 die libm, die wegen errno auf dem Wert
+     * verzweigt (Z2). Ergebnis gleich. */
+    double first = __builtin_sqrt((double)(falcon_norm_sq(f, n) + falcon_norm_sq(g, n)));
     double q2 = (double)((int64_t)p->q * p->q);
 
     falcon_ints_to_doubles(values, f, n);
@@ -85,22 +77,24 @@ double falcon_gram_schmidt_norm(const int32_t *f, const int32_t *g, size_t n, co
     falcon_ints_to_doubles(values, g, n);
     (void)falcon_fft(gh, values, n);
 
+    /* Ohne Verzweigung (Z2): alle Terme rechnen; ist ein Nenner 0, wird der Term 0 und das Ergebnis
+     * unendlich. Ohne Nenner 0 dieselbe Summe in derselben Reihenfolge, also bitgleich. */
     double total = 0.0;
-    int zero = 0;
-    for (size_t k = 0; k < n && !zero; k++) {
+    uint64_t zero = 0;
+    for (size_t k = 0; k < n; k++) {
         double den = (fh[k].re * fh[k].re + fh[k].im * fh[k].im)
                      + (gh[k].re * gh[k].re + gh[k].im * gh[k].im);
-        zero = den <= 0.0;
-        total += zero ? 0.0 : q2 / den;
+        uint64_t z = falcon_ct_mask(1 - falcon_ct_lt_double(0.0, den));
+        double term = q2 / falcon_ct_select_double(z, 1.0, den);
+        total += falcon_ct_select_double(z, 0.0, term);
+        zero |= z;
     }
     falcon_secure_zero(values, sizeof values); /* Z5 */
     falcon_secure_zero(fh, sizeof fh);
     falcon_secure_zero(gh, sizeof gh);
-    if (zero) {
-        return HUGE_VAL;
-    }
-    double second = sqrt(total / (double)n);
-    return second > first ? second : first;
+    double second = __builtin_sqrt(total / (double)n);
+    double larger = falcon_ct_select_double(falcon_ct_mask(falcon_ct_lt_double(first, second)), second, first);
+    return falcon_ct_select_double(zero, HUGE_VAL, larger);
 }
 
 /* fG - gF == q? */

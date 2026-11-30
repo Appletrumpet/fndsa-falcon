@@ -67,4 +67,10 @@ static inline uint64_t falcon_ct_lt_double(double a, double b)
     return falcon_ct_barrier((uint64_t)(a < b));
 }
 
+/* 1, falls a <= b, sonst 0 (auch 0 für NaN). */
+static inline uint64_t falcon_ct_le_double(double a, double b)
+{
+    return falcon_ct_barrier((uint64_t)(a <= b));
+}
+
 #endif

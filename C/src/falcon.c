@@ -34,13 +34,16 @@ static int keygen(falcon_secret_key *sk, falcon_public_key *pk, const falcon_par
     return falcon_compute_public_key(pk->h, sk->f, sk->g, p);
 }
 
+/* Mit DIT für die ganze Dauer (Z2), wie load_secret_key und sign. */
 int falcon_keygen(falcon_secret_key *sk, falcon_public_key *pk, const falcon_params *p,
                   const falcon_rng *rng)
 {
+    int dit = falcon_dit_enable();
     int rc = keygen(sk, pk, p, rng);
     if (rc != FALCON_OK) {
         falcon_secret_key_clear(sk); /* Z5: verworfene Kandidaten nicht zurücklassen */
     }
+    falcon_dit_restore(dit);
     return rc;
 }
 

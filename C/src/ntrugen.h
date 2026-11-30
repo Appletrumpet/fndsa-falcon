@@ -13,18 +13,20 @@
 #include "dd.h"
 #include "sampler.h"
 
-/* f, g, F, G ziehen, prüfen, lösen; bei Misserfolg Neustart. FALCON_ERR_KEYGEN nach 5000 Versuchen. Alg. 5. */
+/* f, g, F, G ziehen, prüfen, lösen; bei Misserfolg Neustart. FALCON_ERR_KEYGEN nach 5000 Versuchen. Alg. 5.
+ * Konstante Laufzeit (Z2): freigegeben wird nur, ob ein Kandidat verworfen wird. */
 int falcon_generate_ntru_keys(int32_t *f, int32_t *g, int32_t *F, int32_t *G, const falcon_params *p,
                               const falcon_rng *rng);
 
 /* Koeffizienten als Summe von 4096/n Ziehungen aus SamplerZ. Alg. 5, Z. 1-6; Gl. 3.29. */
 int falcon_sample_short_poly(int32_t *a, const falcon_params *p, const falcon_rng *rng);
 
-/* gamma nach Gl. 3.28 (nicht quadriert); unendlich, wenn der Nenner 0 ist. */
+/* gamma nach Gl. 3.28 (nicht quadriert); unendlich, wenn der Nenner 0 ist. Ohne Verzweigung. */
 double falcon_gram_schmidt_norm(const int32_t *f, const int32_t *g, size_t n, const falcon_params *p);
 
 /* fG - gF = q rekursiv lösen. FALCON_ERR_NONE, wenn es keine Lösung gibt oder die Prüfung am Ende
- * fehlschlägt. Alg. 6, §4.4.3. */
+ * fehlschlägt. Alg. 6, §4.4.3. Variable Laufzeit: keygen verwendet falcon_ct_solve_ntru (ntrusolve.h);
+ * diese Fassung (mit reduce, xgcd und bigint.c) dient den Tests als Referenz. */
 int falcon_solve_ntru(falcon_big *F, falcon_big *G, const falcon_big *f, const falcon_big *g,
                       size_t n, const falcon_params *p);
 

@@ -268,15 +268,18 @@ int falcon_decode_pk(int32_t *h, size_t *n, const uint8_t *b, size_t len)
 /* ------------------------------------------------------------------------- */
 
 /* Der Minimalwert -2^(bits-1) ist verboten. */
+/* Werte des Secret Key ohne Verzweigung auf ihnen prüfen (Z2, encode_sk direkt nach keygen); nur
+ * „ausserhalb des Bereichs“ wird freigegeben (Fehlerpfad). */
 static int check_range(const int32_t *a, size_t n, int bits)
 {
-    int32_t maxv = ((int32_t)1 << (bits - 1)) - 1;
+    int64_t maxv = ((int64_t)1 << (bits - 1)) - 1;
+    uint64_t bad = 0;
     for (size_t i = 0; i < n; i++) {
-        if (a[i] < -maxv || a[i] > maxv) {
-            return FALCON_ERR_VALUE;
-        }
+        /* a < -maxv oder a > maxv: Vorzeichen von a + maxv bzw. maxv - a */
+        bad |= ((uint64_t)((int64_t)a[i] + maxv) | (uint64_t)(maxv - (int64_t)a[i])) >> 63;
     }
-    return FALCON_OK;
+    FALCON_DECLASSIFY(&bad, sizeof bad);
+    return bad ? FALCON_ERR_VALUE : FALCON_OK;
 }
 
 static void write_signed(bit_writer *w, const int32_t *a, size_t n, int bits)
