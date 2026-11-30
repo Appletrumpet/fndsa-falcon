@@ -102,11 +102,32 @@ static void test_xgcd(void)
         check_xgcd(a, b, len, (uint32_t)(32 * len - 2), "zufällig", i);
     }
 
+    /* Mittlere Grössen; b gerade (dann muss a ungerade sein), a deutlich grösser oder kleiner als b. */
+    for (int i = 0; i < 600; i++) {
+        size_t len = 9 + (size_t)(next_u64() % 60);
+        size_t abits = 1 + (size_t)(next_u64() % (32 * len - 2));
+        size_t bbits = 1 + (size_t)(next_u64() % (32 * len - 2));
+        if (i % 4 == 0) {
+            bbits = abits / 3 + 1;
+        }
+        random_positive(a, len, abits);
+        random_positive(b, len, bbits);
+        if (i % 3 == 0) {
+            b[0] &= ~1u;
+            a[0] |= 1u;
+        }
+        check_xgcd(a, b, len, (uint32_t)(32 * len - 2), "mittel", i);
+    }
+
     /* Grösse wie unten in NTRUSolve für Falcon-1024 (rund 6400 Bit, Breite für 7190 Bit). */
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < 6; i++) {
         size_t len = 226;
         random_positive(a, len, 6300 + (size_t)(next_u64() % 100));
         random_positive(b, len, 6300 + (size_t)(next_u64() % 100));
+        if (i % 2) {
+            b[0] &= ~1u; /* b gerade */
+            a[0] |= 1u;
+        }
         check_xgcd(a, b, len, 7190, "gross", i);
     }
 }

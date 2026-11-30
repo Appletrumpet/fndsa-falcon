@@ -37,15 +37,16 @@ static void add_masked(uint32_t *r, const uint32_t *x, uint32_t m, size_t len)
     }
 }
 
-/* r = m ? r / 2 : r (arithmetisch; r gerade). */
-static void half_masked(uint32_t *r, uint32_t m, size_t len)
+/* 1, falls x < 0 (als Zahl mit Vorzeichen). */
+static uint64_t is_neg64(int64_t x)
 {
-    uint32_t top = r[len - 1] & 0x80000000u;
-    for (size_t i = 0; i < len; i++) {
-        uint32_t next = i + 1 < len ? r[i + 1] << 31 : top;
-        uint32_t h = (r[i] >> 1) | next;
-        r[i] = (r[i] & ~m) | (h & m);
-    }
+    return (uint64_t)x >> 63;
+}
+
+/* 1, falls a < b (ohne Vorzeichen), über das Borgen von a - b. */
+static uint64_t lt64(uint64_t a, uint64_t b)
+{
+    return (a ^ ((a ^ b) | ((a - b) ^ b))) >> 63;
 }
 
 /* r = m ? -r : r */
@@ -67,104 +68,215 @@ static void select_masked(uint32_t *r, const uint32_t *a, const uint32_t *b, uin
     }
 }
 
-/* 1, falls a >= b (beide nicht negativ). */
-static uint32_t geq(const uint32_t *a, const uint32_t *b, size_t len)
+/* r = x fx + y fy mit Vorzeichen in len + 2 Wörtern; x, y >= 0 mit len Wörtern, |fx|, |fy| <= 2^31. */
+static void lincomb(uint32_t *r, const uint32_t *x, int64_t fx, const uint32_t *y, int64_t fy, size_t len)
 {
-    uint64_t borrow = 0;
-    for (size_t i = 0; i < len; i++) {
-        uint64_t d = (uint64_t)a[i] - b[i] - borrow;
-        borrow = (d >> 32) & 1u;
+    __int128 carry = 0;
+    for (size_t i = 0; i < len + 2; i++) {
+        __int128 xw = i < len ? x[i] : 0, yw = i < len ? y[i] : 0;
+        __int128 t = xw * fx + yw * fy + carry;
+        r[i] = (uint32_t)(uint64_t)t;
+        carry = t >> 32; /* arithmetisch */
     }
-    return (uint32_t)(1 - borrow);
 }
 
-/* Unter der Bedingung m: w /= 2 und (A, B) so anpassen, dass A x + B y = w bleibt. Sind A und B nicht
- * beide gerade, wird vorher (A, B) durch (A + y, B - x) ersetzt; das ergibt gerade Werte, solange x
- * und y nicht beide gerade sind. A bleibt in [0, y). */
-static void halve_pair(uint32_t *w, uint32_t *A, uint32_t *B, const uint32_t *x, const uint32_t *y, uint32_t m,
-                       size_t len)
+/* r >>= 31 (arithmetisch, len Wörter); der Wert ist durch 2^31 teilbar. */
+static void shr31(uint32_t *r, size_t len)
 {
-    uint32_t fix = mask32((A[0] | B[0]) & 1u) & m;
-    add_masked(A, y, fix, len);
-    sub_masked(B, x, fix, len);
-    half_masked(w, m, len);
-    half_masked(A, m, len);
-    half_masked(B, m, len);
+    uint32_t sign = (uint32_t)falcon_ct_mask(r[len - 1] >> 31);
+    for (size_t i = 0; i < len; i++) {
+        uint32_t next = i + 1 < len ? r[i + 1] : sign;
+        r[i] = (r[i] >> 31) | (next << 1);
+    }
+}
+
+/* Näherung nach Pornin, Alg. 2, Z. 4: untere 31 Bit und oberste 33 Bit (unterhalb von Bit n). */
+static uint64_t approx(const uint32_t *x, size_t len, uint32_t n)
+{
+    uint64_t high = falcon_fi_abs_bits64(x, len, n - 33) & (((uint64_t)1 << 33) - 1);
+    return (x[0] & 0x7FFFFFFFu) | (high << 31);
+}
+
+/* r = a b mod 2^(32 len) (nur die unteren Wörter). */
+static void mul_low(uint32_t *r, const uint32_t *a, const uint32_t *b, size_t len)
+{
+    for (size_t i = 0; i < len; i++) {
+        r[i] = 0;
+    }
+    for (size_t i = 0; i < len; i++) {
+        uint64_t carry = 0;
+        for (size_t j = 0; i + j < len; j++) {
+            uint64_t t = (uint64_t)a[i] * b[j] + r[i + j] + carry;
+            r[i + j] = (uint32_t)t;
+            carry = t >> 32;
+        }
+    }
+}
+
+/* y^-1 mod 2^(32 len) für ungerades y (Newton: x <- x (2 - y x), Genauigkeit verdoppelt sich). */
+static void inverse_2adic(uint32_t *x, const uint32_t *y, size_t len)
+{
+    uint32_t e[FALCON_FI_MAX_LIMBS], t[FALCON_FI_MAX_LIMBS];
+    uint32_t x0 = y[0]; /* y y = 1 mod 8: 3 Bit genau */
+    for (int i = 0; i < 4; i++) {
+        x0 *= 2 - y[0] * x0;
+    }
+    falcon_fi_from_i32(x, len, 0);
+    x[0] = x0;
+    for (size_t bits = 32; bits < 32 * len; bits *= 2) {
+        mul_low(t, y, x, len);
+        falcon_fi_from_i32(e, len, 2);
+        falcon_fi_sub(e, e, t, len); /* 2 - y x */
+        mul_low(t, x, e, len);
+        memcpy(x, t, len * sizeof *x);
+    }
+    falcon_secure_zero(e, sizeof e);
+    falcon_secure_zero(t, sizeof t);
+}
+
+/* u = (u f0 + v g0) / 2^31 mod y, u, v in [0, y); Montgomery: Vielfaches von y addieren, damit die
+ * Division aufgeht (yinv = -y^-1 mod 2^32). */
+static void update_mod(uint32_t *out, const uint32_t *u, int64_t f0, const uint32_t *v, int64_t g0,
+                       const uint32_t *y, uint32_t yinv, size_t len)
+{
+    uint32_t r[FALCON_FI_MAX_LIMBS + 2], t[FALCON_FI_MAX_LIMBS + 2];
+    lincomb(r, u, f0, v, g0, len);
+    uint32_t q = (r[0] * yinv) & 0x7FFFFFFFu;
+    lincomb(t, y, q, y, 0, len);
+    falcon_fi_add(r, r, t, len + 2);
+    shr31(r, len + 2);
+    /* |r| < 3 y: in [0, y) bringen. */
+    falcon_fi_resize(t, len + 2, y, len);
+    for (int k = 0; k < 2; k++) {
+        add_masked(r, t, mask32(falcon_fi_is_neg(r, len + 2)), len + 2);
+    }
+    for (int k = 0; k < 2; k++) {
+        uint32_t d[FALCON_FI_MAX_LIMBS + 2];
+        falcon_fi_sub(d, r, t, len + 2);
+        select_masked(r, d, r, mask32(1 - falcon_fi_is_neg(d, len + 2)), len + 2);
+        falcon_secure_zero(d, sizeof d);
+    }
+    falcon_fi_resize(out, len, r, len + 2);
+    falcon_secure_zero(r, sizeof r);
+    falcon_secure_zero(t, sizeof t);
 }
 
 uint32_t falcon_ct_xgcd(uint32_t *u, uint32_t *v, const uint32_t *a, const uint32_t *b, size_t len, uint32_t bits)
 {
-    uint32_t uu[FALCON_FI_MAX_LIMBS], vv[FALCON_FI_MAX_LIMBS];
-    uint32_t A[FALCON_FI_MAX_LIMBS], B[FALCON_FI_MAX_LIMBS], C[FALCON_FI_MAX_LIMBS], D[FALCON_FI_MAX_LIMBS];
+    uint32_t X[FALCON_FI_MAX_LIMBS], Y[FALCON_FI_MAX_LIMBS], aa[FALCON_FI_MAX_LIMBS], bb[FALCON_FI_MAX_LIMBS];
+    uint32_t uu[FALCON_FI_MAX_LIMBS], vv[FALCON_FI_MAX_LIMBS], r[FALCON_FI_MAX_LIMBS + 2];
 
-    /* Invarianten: A a + B b = uu, C a + D b = vv, 0 <= A, C < b, |B|, |D| <= a. */
-    falcon_fi_resize(uu, len, a, len);
-    falcon_fi_resize(vv, len, b, len);
-    falcon_fi_from_i32(A, len, 1);
-    falcon_fi_from_i32(B, len, 0);
-    falcon_fi_from_i32(C, len, 0);
-    falcon_fi_from_i32(D, len, 1);
+    /* Y = b, falls b ungerade, sonst Y = a (Rollen getauscht); beide gerade: ggT >= 2. */
+    uint32_t ok = (a[0] | b[0]) & 1u;
+    uint32_t swap = mask32(1 - (b[0] & 1u));
+    select_masked(X, b, a, swap, len);
+    select_masked(Y, a, b, swap, len);
 
-    /* Je Iteration: sind uu und vv ungerade, das kleinere vom grösseren abziehen; dann das gerade
-     * halbieren. Solange beide ungleich 0 sind, sinkt die Summe der Bitlängen um mindestens 1; nach
-     * 2 bits Iterationen ist eines 0 und das andere der ggT. Danach ändern die Schritte nur noch das
-     * Paar zur 0. */
-    for (uint32_t it = 0; it < 2 * bits; it++) {
-        uint32_t both_odd = uu[0] & vv[0] & 1u;
-        uint32_t ge = geq(uu, vv, len);
-        uint32_t msu = mask32(both_odd & ge), msv = mask32(both_odd & (1 - ge));
-        sub_masked(uu, vv, msu, len);
-        sub_masked(A, C, msu, len);
-        sub_masked(B, D, msu, len);
-        sub_masked(vv, uu, msv, len);
-        sub_masked(C, A, msv, len);
-        sub_masked(D, B, msv, len);
+    /* Pornin, Alg. 2 mit k = 32: aa = X, bb = Y, uu = 1, vv = 0; aa = uu X, bb = vv X modulo Y. Je
+     * Block 31 Schritte auf den Näherungen, dann die Faktoren auf alle anwenden. ⌈(2 bits - 1) / 31⌉
+     * Blöcke genügen (dort Anhang A). u, v werden je Block durch 2^31 geteilt (Montgomery). */
+    memcpy(aa, X, len * sizeof *aa);
+    memcpy(bb, Y, len * sizeof *bb);
+    falcon_fi_from_i32(uu, len, 1);
+    falcon_fi_from_i32(vv, len, 0);
+    uint32_t y0 = Y[0], yinv = y0;
+    for (int i = 0; i < 4; i++) {
+        yinv *= 2 - y0 * yinv;
+    }
+    yinv = (uint32_t)(0 - yinv);
 
-        /* A, C zurück nach [0, b): bei negativem Wert (A, B) += (b, -a). */
-        uint32_t na = mask32(falcon_fi_is_neg(A, len)), nc = mask32(falcon_fi_is_neg(C, len));
-        add_masked(A, b, na, len);
-        sub_masked(B, a, na, len);
-        add_masked(C, b, nc, len);
-        sub_masked(D, a, nc, len);
+    uint32_t blocks = (2 * bits - 1 + 30) / 31;
+    for (uint32_t blk = 0; blk < blocks; blk++) {
+        /* n = max(len aa, len bb, 64), über Masken */
+        uint32_t la = falcon_fi_bit_length(aa, len), lb = falcon_fi_bit_length(bb, len);
+        uint32_t mx = mask32(1 - (uint32_t)is_neg64((int64_t)la - (int64_t)lb));
+        uint32_t n = (la & mx) | (lb & ~mx);
+        uint32_t small = mask32((uint32_t)is_neg64((int64_t)n - 64));
+        n = (n & ~small) | (64 & small);
+        uint64_t xa = approx(aa, len, n), xb = approx(bb, len, n);
 
-        uint32_t hu = mask32(1 - (uu[0] & 1u));
-        halve_pair(uu, A, B, a, b, hu, len);
-        halve_pair(vv, C, D, a, b, ~hu, len);
+        int64_t f0 = 1, g0 = 0, f1 = 0, g1 = 1;
+        for (int j = 0; j < 31; j++) {
+            uint64_t odd = falcon_ct_mask(xa & 1u);
+            uint64_t lt = falcon_ct_mask(lt64(xa, xb)) & odd;
+            /* bei ungeradem xa und xa < xb tauschen */
+            uint64_t t = (xa ^ xb) & lt;
+            xa ^= t;
+            xb ^= t;
+            int64_t tf = (f0 ^ f1) & (int64_t)lt, tg = (g0 ^ g1) & (int64_t)lt;
+            f0 ^= tf;
+            f1 ^= tf;
+            g0 ^= tg;
+            g1 ^= tg;
+            /* bei ungeradem xa abziehen */
+            xa -= xb & odd;
+            f0 -= f1 & (int64_t)odd;
+            g0 -= g1 & (int64_t)odd;
+            xa >>= 1;
+            f1 += f1;
+            g1 += g1;
+        }
+
+        /* (aa, bb) = ((aa f0 + bb g0) / 2^31, (aa f1 + bb g1) / 2^31), negativ: umkehren samt Faktoren. */
+        uint32_t na, nb;
+        lincomb(r, aa, f0, bb, g0, len);
+        shr31(r, len + 2);
+        na = falcon_fi_is_neg(r, len + 2);
+        cond_negate(r, mask32(na), len + 2);
+        uint32_t newa[FALCON_FI_MAX_LIMBS];
+        falcon_fi_resize(newa, len, r, len + 2);
+        lincomb(r, aa, f1, bb, g1, len);
+        shr31(r, len + 2);
+        nb = falcon_fi_is_neg(r, len + 2);
+        cond_negate(r, mask32(nb), len + 2);
+        falcon_fi_resize(bb, len, r, len + 2);
+        memcpy(aa, newa, len * sizeof *aa);
+        falcon_secure_zero(newa, sizeof newa);
+        int64_t sa = -(int64_t)na, sb = -(int64_t)nb; /* 0 oder -1 */
+        f0 = (f0 ^ sa) - sa;
+        g0 = (g0 ^ sa) - sa;
+        f1 = (f1 ^ sb) - sb;
+        g1 = (g1 ^ sb) - sb;
+
+        uint32_t nu[FALCON_FI_MAX_LIMBS];
+        update_mod(nu, uu, f0, vv, g0, Y, yinv, len);
+        update_mod(vv, uu, f1, vv, g1, Y, yinv, len);
+        memcpy(uu, nu, len * sizeof *uu);
+        falcon_secure_zero(nu, sizeof nu);
     }
 
-    /* Ergebnis im Paar, das nicht 0 ist. */
-    uint32_t uz = mask32(falcon_fi_is_zero(uu, len));
-    select_masked(uu, vv, uu, uz, len); /* ggT */
-    select_masked(A, C, A, uz, len);
-    select_masked(B, D, B, uz, len);
-    falcon_fi_from_i32(C, len, 1);
-    sub_masked(uu, C, 0xFFFFFFFFu, len);
-    uint32_t ok = falcon_fi_is_zero(uu, len); /* ggT = 1 */
-    ok &= (a[0] | b[0]) & 1u; /* beide gerade: ggT >= 2 (die Iteration setzt das voraus) */
+    /* bb = ggT(X, Y) = 1? Dann w = vv = X^-1 mod Y. */
+    falcon_fi_from_i32(r, len, 1);
+    falcon_fi_sub(bb, bb, r, len);
+    ok &= falcon_fi_is_zero(bb, len);
 
-    /* Kleinstes Paar: ist 2A > b, dann (A, B) -= (b, -a). Ergebnis u = A, v = -B. */
-    falcon_fi_add(C, A, A, len);
-    sub_masked(C, b, 0xFFFFFFFFu, len);
-    uint32_t big = mask32((1 - falcon_fi_is_neg(C, len)) & (1 - falcon_fi_is_zero(C, len)));
-    sub_masked(A, b, big, len);
-    add_masked(B, a, big, len);
-    falcon_fi_resize(u, len, A, len);
-    falcon_fi_neg(v, B, len);
+    /* Kleinstes Paar: |w| <= Y/2; z = (w X - 1) / Y exakt, über Y^-1 mod 2^(32 len). */
+    falcon_fi_add(r, vv, vv, len);
+    sub_masked(r, Y, 0xFFFFFFFFu, len);
+    uint32_t big = mask32((1 - falcon_fi_is_neg(r, len)) & (1 - falcon_fi_is_zero(r, len)));
+    sub_masked(vv, Y, big, len);
+    mul_low(r, vv, X, len);
+    falcon_fi_from_i32(uu, len, 1);
+    falcon_fi_sub(r, r, uu, len);
+    inverse_2adic(uu, Y, len);
+    mul_low(aa, r, uu, len); /* aa = z */
 
-    falcon_secure_zero(uu, sizeof uu); /* Z5 */
+    /* Ohne Tausch: u = w, v = z (w a - z b = 1). Mit Tausch (X = b): w b - z a = 1, also u = -z, v = -w. */
+    falcon_fi_neg(bb, aa, len);
+    select_masked(u, bb, vv, swap, len);
+    falcon_fi_neg(bb, vv, len);
+    select_masked(v, bb, aa, swap, len);
+
+    falcon_secure_zero(X, sizeof X); /* Z5 */
+    falcon_secure_zero(Y, sizeof Y);
+    falcon_secure_zero(aa, sizeof aa);
+    falcon_secure_zero(bb, sizeof bb);
+    falcon_secure_zero(uu, sizeof uu);
     falcon_secure_zero(vv, sizeof vv);
-    falcon_secure_zero(A, sizeof A);
-    falcon_secure_zero(B, sizeof B);
-    falcon_secure_zero(C, sizeof C);
-    falcon_secure_zero(D, sizeof D);
+    falcon_secure_zero(r, sizeof r);
     return ok;
 }
 
-/* 1, falls x < 0 (als Zahl mit Vorzeichen). */
-static uint64_t is_neg64(int64_t x)
-{
-    return (uint64_t)x >> 63;
-}
 
 /* Bitlänge von t in festen Schritten. */
 static uint32_t bit_length64(uint64_t t)
@@ -421,8 +533,9 @@ typedef struct {
  * sonst rund 106 - c/2; beim schlechtesten gemessenen c (rund 110) noch 52 Bit (ENTSCHEIDUNGEN_C.md). */
 #define PROGRESS_M2 90
 #define PROGRESS 50
-/* Reserve für k über der Grösse von F' (gemessen: bis 41 Bit darüber, durch die Kondition). */
-#define K_SLACK 64
+/* Reserve für k über der Schranke von F' (gemessen: k bis 41 Bit über dem tatsächlichen F', durch die
+ * Kondition; die Schranke von F' liegt selbst schon Hunderte Bit über dem tatsächlichen Wert). */
+#define K_SLACK 32
 
 static uint32_t ceil_log2(size_t m)
 {
@@ -459,7 +572,7 @@ static void plan_levels(level *lv, size_t depth, size_t n, uint64_t norm_bound)
         lv[d].klen = words(kbits + 1);
         /* Zu entfernen ist ungefähr die Grösse von F' (vor Reduce F' g, danach etwa so gross wie f). */
         uint32_t progress = lv[d].m == 2 ? PROGRESS_M2 : PROGRESS;
-        lv[d].rounds = (low + lm + progress - 1) / progress + 2;
+        lv[d].rounds = (low + lm + progress - 1) / progress + 1;
     }
 }
 
