@@ -130,8 +130,8 @@ static void inverse_2adic(uint32_t *x, const uint32_t *y, size_t len)
         mul_low(t, x, e, len);
         memcpy(x, t, len * sizeof *x);
     }
-    falcon_secure_zero(e, sizeof e);
-    falcon_secure_zero(t, sizeof t);
+    falcon_secure_zero(e, len * sizeof *e);
+    falcon_secure_zero(t, len * sizeof *t);
 }
 
 /* u = (u f0 + v g0) / 2^31 mod y, u, v in [0, y); Montgomery: Vielfaches von y addieren, damit die
@@ -154,11 +154,11 @@ static void update_mod(uint32_t *out, const uint32_t *u, int64_t f0, const uint3
         uint32_t d[FALCON_FI_MAX_LIMBS + 2];
         falcon_fi_sub(d, r, t, len + 2);
         select_masked(r, d, r, mask32(1 - falcon_fi_is_neg(d, len + 2)), len + 2);
-        falcon_secure_zero(d, sizeof d);
+        falcon_secure_zero(d, (len + 2) * sizeof *d);
     }
     falcon_fi_resize(out, len, r, len + 2);
-    falcon_secure_zero(r, sizeof r);
-    falcon_secure_zero(t, sizeof t);
+    falcon_secure_zero(r, (len + 2) * sizeof *r);
+    falcon_secure_zero(t, (len + 2) * sizeof *t);
 }
 
 uint32_t falcon_ct_xgcd(uint32_t *u, uint32_t *v, const uint32_t *a, const uint32_t *b, size_t len, uint32_t bits)
@@ -231,7 +231,7 @@ uint32_t falcon_ct_xgcd(uint32_t *u, uint32_t *v, const uint32_t *a, const uint3
         cond_negate(r, mask32(nb), len + 2);
         falcon_fi_resize(bb, len, r, len + 2);
         memcpy(aa, newa, len * sizeof *aa);
-        falcon_secure_zero(newa, sizeof newa);
+        falcon_secure_zero(newa, len * sizeof *newa);
         int64_t sa = -(int64_t)na, sb = -(int64_t)nb; /* 0 oder -1 */
         f0 = (f0 ^ sa) - sa;
         g0 = (g0 ^ sa) - sa;
@@ -242,7 +242,7 @@ uint32_t falcon_ct_xgcd(uint32_t *u, uint32_t *v, const uint32_t *a, const uint3
         update_mod(nu, uu, f0, vv, g0, Y, yinv, len);
         update_mod(vv, uu, f1, vv, g1, Y, yinv, len);
         memcpy(uu, nu, len * sizeof *uu);
-        falcon_secure_zero(nu, sizeof nu);
+        falcon_secure_zero(nu, len * sizeof *nu);
     }
 
     /* bb = ggT(X, Y) = 1? Dann w = vv = X^-1 mod Y. */
@@ -267,13 +267,13 @@ uint32_t falcon_ct_xgcd(uint32_t *u, uint32_t *v, const uint32_t *a, const uint3
     falcon_fi_neg(bb, vv, len);
     select_masked(v, bb, aa, swap, len);
 
-    falcon_secure_zero(X, sizeof X); /* Z5 */
-    falcon_secure_zero(Y, sizeof Y);
-    falcon_secure_zero(aa, sizeof aa);
-    falcon_secure_zero(bb, sizeof bb);
-    falcon_secure_zero(uu, sizeof uu);
-    falcon_secure_zero(vv, sizeof vv);
-    falcon_secure_zero(r, sizeof r);
+    falcon_secure_zero(X, len * sizeof *X); /* Z5 */
+    falcon_secure_zero(Y, len * sizeof *Y);
+    falcon_secure_zero(aa, len * sizeof *aa);
+    falcon_secure_zero(bb, len * sizeof *bb);
+    falcon_secure_zero(uu, len * sizeof *uu);
+    falcon_secure_zero(vv, len * sizeof *vv);
+    falcon_secure_zero(r, (len + 2) * sizeof *r);
     return ok;
 }
 
@@ -407,8 +407,8 @@ uint32_t falcon_ct_round_dd(uint32_t *k, size_t klen, falcon_dd x, int32_t exp)
     for (size_t i = 0; i < klen; i++) {
         k[i] = k[i] ^ (m & (k[i] ^ part[i]));
     }
-    falcon_secure_zero(acc, sizeof acc); /* Z5 */
-    falcon_secure_zero(part, sizeof part);
+    falcon_secure_zero(acc, alen * sizeof *acc); /* Z5 */
+    falcon_secure_zero(part, alen * sizeof *part);
     return fits;
 }
 
@@ -440,7 +440,7 @@ static void fft_scaled_ct(falcon_dd_cplx *out, const uint32_t *a, size_t len, ui
         values[i] = falcon_ct_scaled_dd(a + i * len, len, scale);
     }
     (void)falcon_fft_dd(out, values, m);
-    falcon_secure_zero(values, sizeof values); /* Z5 */
+    falcon_secure_zero(values, m * sizeof *values); /* Z5 */
 }
 
 /* k = round((F f* + G g*) / (f f* + g g*)) wie in falcon_reduce; 1, wenn jedes k in klen Wörter passt. */
@@ -467,18 +467,27 @@ static uint32_t compute_k(uint32_t *k, size_t klen, const falcon_dd_cplx *f_hat,
     for (size_t i = 0; i < m; i++) {
         fits &= falcon_ct_round_dd(k + i * klen, klen, mu[i], exp);
     }
-    falcon_secure_zero(F_hat, sizeof F_hat); /* Z5 */
-    falcon_secure_zero(G_hat, sizeof G_hat);
-    falcon_secure_zero(mu, sizeof mu);
+    falcon_secure_zero(F_hat, m * sizeof *F_hat); /* Z5 */
+    falcon_secure_zero(G_hat, m * sizeof *G_hat);
+    falcon_secure_zero(mu, m * sizeof *mu);
     return fits;
 }
 
+/* Wörter für k in Runde r: kbits - r progress Bit (mindestens 31) mit Vorzeichen. */
+static size_t k_words(uint32_t kbits, uint32_t progress, unsigned r)
+{
+    uint64_t shrink = (uint64_t)progress * r;
+    uint64_t bits = shrink + 31 < kbits ? kbits - shrink : 31;
+    return (size_t)((bits + 1 + 31) / 32);
+}
+
 uint32_t falcon_ct_reduce(const uint32_t *f, const uint32_t *g, size_t flen, uint32_t *F, uint32_t *G, size_t Flen,
-                          size_t klen, size_t m, unsigned rounds, uint32_t *tmp)
+                          uint32_t kbits, uint32_t progress, size_t m, unsigned rounds, uint32_t *tmp)
 {
     falcon_dd_cplx f_hat[FALCON_MAX_N], g_hat[FALCON_MAX_N];
     falcon_dd denom[FALCON_MAX_N];
-    uint32_t *k = tmp, *product = tmp + m * klen;
+    size_t kmax = k_words(kbits, 0, 0);
+    uint32_t *k = tmp, *product = tmp + m * kmax;
 
     uint32_t scale_f = scale_for(max_bits(f, g, flen, m), 350);
     fft_scaled_ct(f_hat, f, flen, scale_f, m);
@@ -491,8 +500,10 @@ uint32_t falcon_ct_reduce(const uint32_t *f, const uint32_t *g, size_t flen, uin
         ok &= (uint32_t)(falcon_ct_lt_double(0.0, denom[i].hi) & falcon_ct_lt_double(denom[i].hi, INFINITY));
     }
 
-    /* Feste Rundenzahl: F -= k f, G -= k g; nach k = 0 bleiben F, G unverändert. */
+    /* Feste Rundenzahl: F -= k f, G -= k g; nach k = 0 bleiben F, G unverändert. Die Breite von k (und
+     * damit die Kosten von k f) sinkt von Runde zu Runde; passt k nicht, ist ok = 0. */
     for (unsigned r = 0; r < rounds; r++) {
+        size_t klen = k_words(kbits, progress, r);
         ok &= compute_k(k, klen, f_hat, g_hat, denom, scale_f, F, G, Flen, m);
         falcon_fp_mul(product, Flen, k, klen, f, flen, m);
         falcon_fp_sub(F, F, product, Flen, m);
@@ -500,6 +511,7 @@ uint32_t falcon_ct_reduce(const uint32_t *f, const uint32_t *g, size_t flen, uin
         falcon_fp_sub(G, G, product, Flen, m);
     }
     /* Konvergiert: ein weiteres k ist 0. */
+    size_t klen = k_words(kbits, progress, rounds);
     ok &= compute_k(k, klen, f_hat, g_hat, denom, scale_f, F, G, Flen, m);
     uint32_t acc = 0;
     for (size_t i = 0; i < m * klen; i++) {
@@ -507,10 +519,10 @@ uint32_t falcon_ct_reduce(const uint32_t *f, const uint32_t *g, size_t flen, uin
     }
     ok &= (uint32_t)(1 - falcon_ct_nonzero(acc));
 
-    falcon_secure_zero(f_hat, sizeof f_hat); /* Z5 */
-    falcon_secure_zero(g_hat, sizeof g_hat);
-    falcon_secure_zero(denom, sizeof denom);
-    falcon_secure_zero(tmp, m * (klen + Flen) * sizeof *tmp);
+    falcon_secure_zero(f_hat, m * sizeof *f_hat); /* Z5 */
+    falcon_secure_zero(g_hat, m * sizeof *g_hat);
+    falcon_secure_zero(denom, m * sizeof *denom);
+    falcon_secure_zero(tmp, m * (kmax + Flen) * sizeof *tmp);
     return ok;
 }
 
@@ -522,6 +534,8 @@ typedef struct {
     uint32_t rbits;  /* Schranke für reduziertes F, G */
     size_t rlen;
     size_t wlen;     /* F, G während Reduce */
+    uint32_t kbits;  /* k in der ersten Runde von Reduce, danach je Runde um `progress` weniger */
+    uint32_t progress;
     size_t klen;
     unsigned rounds;
 } level;
@@ -569,9 +583,11 @@ static void plan_levels(level *lv, size_t depth, size_t n, uint64_t norm_bound)
         uint32_t kbits = low + lm + K_SLACK;                          /* k ungefähr F / f, also wie F' */
         uint32_t work = kbits + B + lm > pre ? kbits + B + lm : pre;  /* k f passt */
         lv[d].wlen = words(work + 2);
+        lv[d].kbits = kbits;
         lv[d].klen = words(kbits + 1);
         /* Zu entfernen ist ungefähr die Grösse von F' (vor Reduce F' g, danach etwa so gross wie f). */
         uint32_t progress = lv[d].m == 2 ? PROGRESS_M2 : PROGRESS;
+        lv[d].progress = progress;
         lv[d].rounds = (low + lm + progress - 1) / progress + 1;
     }
 }
@@ -580,7 +596,7 @@ static uint32_t *alloc_words(size_t count)
 {
     uint32_t *p = calloc(count ? count : 1, sizeof *p);
     if (p == NULL) {
-        abort(); /* wie bigint.c */
+        abort(); /* Speicher fehlt: Programm abbrechen (wie bisher in keygen) */
     }
     return p;
 }
@@ -597,8 +613,8 @@ static uint32_t le_u64(uint64_t x, uint64_t bound)
     return (uint32_t)(1 - is_neg64((int64_t)bound - (int64_t)x));
 }
 
-/* Oben: F, G in int32_t (je ein Bit „passt“) und Prüfung fG - gF = q, wie check_ntru in ntrugen.c. Einmal
- * oben genügt: Ein Fehler auf einer tieferen Stufe zeigt sich auch hier. */
+/* Oben: F, G in int32_t (je ein Bit „passt“) und Prüfung fG - gF = q, wie check_ntru in
+ * tests/ref_ntrugen.c. Einmal oben genügt: Ein Fehler auf einer tieferen Stufe zeigt sich auch hier. */
 static uint32_t finish_top(int32_t *F, int32_t *G, const uint32_t *Fr, const uint32_t *Gr, const uint32_t *f,
                            const uint32_t *g, size_t rl, size_t fl, size_t n, int32_t q)
 {
@@ -666,7 +682,8 @@ uint32_t falcon_ct_solve_ntru(int32_t *F, int32_t *G, const int32_t *f, const in
      * u = sign(a) u0, v = sign(b) v0, wenn u0 |a| - v0 |b| = 1. */
     {
         size_t len = lv[depth].fglen;
-        uint32_t *a = lift, *b = conj, u[FALCON_FI_MAX_LIMBS], v[FALCON_FI_MAX_LIMBS], qq[1], prod[FALCON_FI_MAX_LIMBS + 1];
+        uint32_t *a = lift, *b = conj, qq[1];
+        uint32_t u[FALCON_FI_MAX_LIMBS], v[FALCON_FI_MAX_LIMBS], prod[FALCON_FI_MAX_LIMBS + 1];
         uint32_t sa = mask32(falcon_fi_is_neg(fs[depth], len)), sb = mask32(falcon_fi_is_neg(gs[depth], len));
         memcpy(a, fs[depth], len * sizeof *a);
         memcpy(b, gs[depth], len * sizeof *b);
@@ -680,9 +697,9 @@ uint32_t falcon_ct_solve_ntru(int32_t *F, int32_t *G, const int32_t *f, const in
         falcon_fi_resize(Fr, lv[depth].rlen, prod, len + 1);
         falcon_fi_mul_signed(prod, u, len, qq, 1);
         falcon_fi_resize(Gr, lv[depth].rlen, prod, len + 1);
-        falcon_secure_zero(u, sizeof u);
-        falcon_secure_zero(v, sizeof v);
-        falcon_secure_zero(prod, sizeof prod);
+        falcon_secure_zero(u, len * sizeof *u);
+        falcon_secure_zero(v, len * sizeof *v);
+        falcon_secure_zero(prod, (len + 1) * sizeof *prod);
     }
     /* Ist der Kandidat schon verworfen (ggT ≠ 1 oder Schranke verletzt), wird nicht weitergerechnet: Das
      * zeigt nur, dass und auf welcher Stufe ein Kandidat verworfen wird, der nie verwendet wird (Z2).
@@ -703,7 +720,8 @@ uint32_t falcon_ct_solve_ntru(int32_t *F, int32_t *G, const int32_t *f, const in
         falcon_fp_galois_conjugate(conj, up->fglen, fs[d - 1], up->fglen, m);
         falcon_fp_mul(Gw, up->wlen, lift, low->rlen, conj, up->fglen, m);
 
-        ok &= falcon_ct_reduce(fs[d - 1], gs[d - 1], up->fglen, Fw, Gw, up->wlen, up->klen, m, up->rounds, tmp);
+        ok &= falcon_ct_reduce(fs[d - 1], gs[d - 1], up->fglen, Fw, Gw, up->wlen, up->kbits, up->progress, m,
+                               up->rounds, tmp);
         for (size_t i = 0; i < m; i++) {
             ok &= falcon_fi_fits(Fw + i * up->wlen, up->wlen, up->rlen);
             ok &= falcon_fi_fits(Gw + i * up->wlen, up->wlen, up->rlen);

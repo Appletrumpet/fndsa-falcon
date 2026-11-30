@@ -148,8 +148,8 @@ uint32_t falcon_fi_abs_lt(const uint32_t *a, const uint32_t *b, size_t len)
         uint64_t d = (uint64_t)ua[i] - ub[i] - borrow;
         borrow = (d >> 32) & 1u;
     }
-    falcon_secure_zero(ua, sizeof ua);
-    falcon_secure_zero(ub, sizeof ub);
+    falcon_secure_zero(ua, len * sizeof *ua);
+    falcon_secure_zero(ub, len * sizeof *ub);
     return (uint32_t)borrow;
 }
 
@@ -174,7 +174,7 @@ uint32_t falcon_fi_bit_length(const uint32_t *a, size_t len)
         uint32_t m = (uint32_t)falcon_ct_mask(falcon_ct_nonzero(ua[i]));
         bits = (bits & ~m) | ((32 * (uint32_t)i + bit_length32(ua[i])) & m);
     }
-    falcon_secure_zero(ua, sizeof ua);
+    falcon_secure_zero(ua, len * sizeof *ua);
     return bits;
 }
 
@@ -210,7 +210,7 @@ uint64_t falcon_fi_abs_bits64(const uint32_t *a, size_t len, uint32_t pos)
         x1 |= ua[i] & eq_mask((uint32_t)i, w + 1);
         x2 |= ua[i] & eq_mask((uint32_t)i, w + 2);
     }
-    falcon_secure_zero(ua, sizeof ua);
+    falcon_secure_zero(ua, len * sizeof *ua);
     unsigned __int128 v = ((unsigned __int128)x2 << 64) | ((uint64_t)x1 << 32) | x0;
     return (uint64_t)shr128(v, pos & 31);
 }

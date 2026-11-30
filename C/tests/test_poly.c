@@ -1,6 +1,7 @@
 /* Tests für poly.c gegen die Python-Vektoren, auch mit grossen Koeffizienten. */
 #include "poly.h"
 #include "vectors.h"
+#include "ref_poly.h"
 
 #define CAP 4096
 

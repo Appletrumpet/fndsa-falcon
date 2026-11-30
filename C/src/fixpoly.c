@@ -4,8 +4,14 @@
 
 #include "ct.h"
 
-/* Unterhalb dieser Grösse ist die Schulmethode schneller als eine weitere Stufe Karatsuba. */
-#define KARATSUBA_LEAF 16
+/* Unterhalb dieser Grösse ist die Schulmethode schneller als eine weitere Stufe Karatsuba. Bei kleinen
+ * Breiten kostet ein Koeffizientenprodukt vor allem den Aufruf, eine weitere Stufe nur wenige
+ * Additionen; dort lohnt es sich, tiefer zu teilen. */
+static size_t karatsuba_leaf(size_t aw, size_t bw)
+{
+    size_t w = aw * bw;
+    return w <= 12 ? 2 : w <= 64 ? 8 : 16;
+}
 
 void falcon_fp_from_ints(uint32_t *out, size_t len, const int32_t *a, size_t m)
 {
@@ -55,7 +61,7 @@ void falcon_fp_mul_school(uint32_t *out, size_t olen, const uint32_t *a, size_t 
             }
         }
     }
-    falcon_secure_zero(p, sizeof p); /* Z5 */
+    falcon_secure_zero(p, (alen + blen) * sizeof *p); /* Z5 */
 }
 
 /* Volles Produkt (2m - 1 Koeffizienten zu olen Wörtern, modulo 2^(32 olen)) von a, b mit m Koeffizienten
@@ -65,7 +71,7 @@ void falcon_fp_mul_school(uint32_t *out, size_t olen, const uint32_t *a, size_t 
 static void karatsuba(uint32_t *out, size_t olen, const uint32_t *a, size_t aw, const uint32_t *b, size_t bw, size_t m,
                       uint32_t *scratch)
 {
-    if (m <= KARATSUBA_LEAF) {
+    if (m <= karatsuba_leaf(aw, bw)) {
         uint32_t p[2 * FALCON_FI_MAX_LIMBS];
         for (size_t i = 0; i < (2 * m - 1) * olen; i++) {
             out[i] = 0;
@@ -76,7 +82,7 @@ static void karatsuba(uint32_t *out, size_t olen, const uint32_t *a, size_t aw, 
                 falcon_fi_acc(out + (i + j) * olen, olen, p, aw + bw, 0);
             }
         }
-        falcon_secure_zero(p, sizeof p); /* Z5 */
+        falcon_secure_zero(p, (aw + bw) * sizeof *p); /* Z5 */
         return;
     }
     size_t h = m / 2;
@@ -109,7 +115,7 @@ static void karatsuba(uint32_t *out, size_t olen, const uint32_t *a, size_t aw, 
 static size_t karatsuba_scratch(size_t olen, size_t aw, size_t bw, size_t m)
 {
     size_t total = 0;
-    while (m > KARATSUBA_LEAF) {
+    while (m > karatsuba_leaf(aw, bw)) {
         size_t h = m / 2;
         total += h * aw + h * bw + (2 * h - 1) * olen;
         m = h;
@@ -125,7 +131,7 @@ void falcon_fp_mul(uint32_t *out, size_t olen, const uint32_t *a, size_t alen, c
     size_t words = m * aw + m * bw + (2 * m - 1) * olen + karatsuba_scratch(olen, aw, bw, m);
     uint32_t *buf = calloc(words, sizeof *buf);
     if (buf == NULL) {
-        abort(); /* wie bigint.c */
+        abort(); /* wie die übrige Speicherverwaltung in keygen */
     }
     uint32_t *wa = buf, *wb = wa + m * aw, *full = wb + m * bw, *scratch = full + (2 * m - 1) * olen;
     falcon_fp_resize(wa, aw, a, alen, m);

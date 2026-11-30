@@ -23,7 +23,7 @@ void falcon_fp_resize(uint32_t *out, size_t olen, const uint32_t *a, size_t alen
 void falcon_fp_sub(uint32_t *out, const uint32_t *a, const uint32_t *b, size_t len, size_t m);
 
 /* out = a * b mit x^m = -1, Koeffizienten modulo 2^(32 olen); alen + blen + 2 <= 2 FALCON_FI_MAX_LIMBS,
- * m <= 2^31. Karatsuba bis zu Teilen von KARATSUBA_LEAF Koeffizienten, darunter die Schulmethode. */
+ * m <= 2^31. Karatsuba bis zu kleinen Teilen (Grösse je nach Breite), darunter die Schulmethode. */
 void falcon_fp_mul(uint32_t *out, size_t olen, const uint32_t *a, size_t alen, const uint32_t *b, size_t blen,
                    size_t m);
 

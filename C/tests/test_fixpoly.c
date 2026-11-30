@@ -4,6 +4,8 @@
 #include "ntrugen.h"
 #include "poly.h"
 #include "vectors.h"
+#include "ref_poly.h"
+#include "ref_ntrugen.h"
 
 #define MAX_M 1024
 #define MAX_LEN 8
@@ -146,8 +148,8 @@ static void test_karatsuba(void)
         }
         falcon_fp_mul(r, olen, a, alen, b, blen, m);
         falcon_fp_mul_school(rs, olen, a, alen, b, blen, m);
-        CHECK(memcmp(r, rs, m * olen * sizeof *r) == 0, "Karatsuba wie Schulmethode, Fall %d (m = %zu, %zu x %zu -> %zu)",
-              i, m, alen, blen, olen);
+        CHECK(memcmp(r, rs, m * olen * sizeof *r) == 0,
+              "Karatsuba wie Schulmethode, Fall %d (m = %zu, %zu x %zu -> %zu)", i, m, alen, blen, olen);
     }
 }
 

@@ -9,6 +9,8 @@
 #include "poly.h"
 #include "ntrusolve.h"
 #include "vectors.h"
+#include "ref_poly.h"
+#include "ref_ntrugen.h"
 
 static uint64_t rng_state = 0x082EFA98EC4E6C89u;
 
@@ -249,7 +251,7 @@ static void test_reduce(void)
     falcon_big got;
     falcon_big_init(&got);
 
-    int skipped = 0;
+    int skipped = 0, fast_failed = 0;
     for (int i = 0; i < 60; i++) {
         size_t m = (size_t)1 << (1 + next_u64() % 6); /* 2 bis 64 */
         size_t fbits = 4 + (size_t)(next_u64() % 80), Fbits = fbits + 20 + (size_t)(next_u64() % 560);
@@ -307,7 +309,7 @@ static void test_reduce(void)
         }
         memcpy(F, F0, sizeof F);
         memcpy(G, G0, sizeof G);
-        uint32_t ok = falcon_ct_reduce(f, g, FL, F, G, WL, KL, m, 40, tmp);
+        uint32_t ok = falcon_ct_reduce(f, g, FL, F, G, WL, 32 * KL - 1, 0, m, 40, tmp);
         CHECK(ok == 1, "ct_reduce Fall %d (m = %zu): konvergiert", i, m);
         int same = 1;
         for (size_t j = 0; j < m; j++) {
@@ -318,14 +320,34 @@ static void test_reduce(void)
         }
         CHECK(same, "ct_reduce Fall %d (m = %zu): F, G wie falcon_reduce", i, m);
 
+        /* k-Breite je Runde um 40 Bit kleiner (Fortschritt hier rund 100 Bit je Runde): gleiches Ergebnis.
+         * Bei zu schnell sinkender Breite darf Reduce scheitern, aber nie mit ok = 1 ein falsches Ergebnis
+         * liefern. */
+        static uint32_t F2[M * WL], G2[M * WL];
+        memcpy(F2, F0, sizeof F2);
+        memcpy(G2, G0, sizeof G2);
+        ok = falcon_ct_reduce(f, g, FL, F2, G2, WL, 32 * KL - 1, 40, m, 40, tmp);
+        CHECK(ok == 1 && memcmp(F2, F, sizeof F2) == 0 && memcmp(G2, G, sizeof G2) == 0,
+              "ct_reduce Fall %d: mit kleiner werdender k-Breite gleich", i);
+        static const uint32_t too_fast[] = {300, 600, 2000};
+        for (size_t t = 0; t < 3; t++) {
+            memcpy(F2, F0, sizeof F2);
+            memcpy(G2, G0, sizeof G2);
+            ok = falcon_ct_reduce(f, g, FL, F2, G2, WL, 32 * KL - 1, too_fast[t], m, 40, tmp);
+            CHECK(!ok || (memcmp(F2, F, sizeof F2) == 0 && memcmp(G2, G, sizeof G2) == 0),
+                  "ct_reduce Fall %d: k-Breite um %u je Runde, ok, aber falsch", i, too_fast[t]);
+            fast_failed += !ok;
+        }
+
         /* Bereits reduziert: 0 Runden genügen; nicht reduziert: 0 Runden genügen nicht. */
-        CHECK(falcon_ct_reduce(f, g, FL, F, G, WL, KL, m, 0, tmp) == 1, "ct_reduce Fall %d: reduziert", i);
+        CHECK(falcon_ct_reduce(f, g, FL, F, G, WL, 32 * KL - 1, 0, m, 0, tmp) == 1, "ct_reduce Fall %d: reduziert", i);
         memcpy(F, F0, sizeof F);
         memcpy(G, G0, sizeof G);
-        CHECK(falcon_ct_reduce(f, g, FL, F, G, WL, KL, m, 0, tmp) == 0, "ct_reduce Fall %d: 0 Runden", i);
+        CHECK(falcon_ct_reduce(f, g, FL, F, G, WL, 32 * KL - 1, 0, m, 0, tmp) == 0, "ct_reduce Fall %d: 0 Runden", i);
     }
 
     CHECK(skipped <= 3, "ct_reduce: %d von 60 Fällen ohne Vergleich", skipped);
+    CHECK(fast_failed > 0, "ct_reduce: zu schnell sinkende k-Breite fällt nie auf");
 
     /* k passt nicht in KL Wörter: Ergebnis 0. */
     for (size_t j = 0; j < 4; j++) {
@@ -334,7 +356,7 @@ static void test_reduce(void)
         random_positive(F + j * WL, WL, 32 * WL - 2);
         falcon_fi_from_i32(G + j * WL, WL, 0);
     }
-    CHECK(falcon_ct_reduce(f, g, FL, F, G, WL, 2, 4, 5, tmp) == 0, "ct_reduce: k zu gross");
+    CHECK(falcon_ct_reduce(f, g, FL, F, G, WL, 63, 0, 4, 5, tmp) == 0, "ct_reduce: k zu gross");
 
     falcon_big_free(&got);
     falcon_poly_free(bf, M);

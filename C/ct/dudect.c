@@ -11,6 +11,7 @@
  *
  *   make dudect          alle Messungen
  *   make dudect DIT=1    mit gesetztem DIT-Flag (aarch64, ARMv8.4)
+ *   build/release/dudect [Faktor] [Name]   Laufzahlen skaliert, nur Tests, deren Name „Name“ enthält
  *
  * Uhr: macOS CLOCK_UPTIME_RAW (24 MHz auf Apple M3). Kurze Operationen werden deshalb in Blöcken
  * gemessen, damit eine Messung viele Takte der Uhr umfasst.
@@ -34,9 +35,15 @@
 
 #include "encoding.h"
 #include "falcon.h"
+#include "modq.h"
+#include "ntrugen.h"
+#include "ntrusolve.h"
 #include "params.h"
+#include "poly.h"
 #include "sampler.h"
 #include "vectors.h"
+#include "ref_poly.h"
+#include "ref_ntrugen.h"
 
 #define BLOCK 512
 
@@ -351,6 +358,162 @@ static void run_sign(void)
     }
 }
 
+/* ------------------------------------------------------------------------- */
+/* keygen: ein Versuch auf einem angenommenen Kandidaten                       */
+/* ------------------------------------------------------------------------- */
+
+/* Ein Versuch von falcon_generate_ntru_keys ohne das Ziehen: Invertierbarkeit, gamma und NTRUSolve. Nur
+ * angenommene Kandidaten: Ob ein Kandidat verworfen wird (und auf welcher Stufe), darf sichtbar sein
+ * (Z2-Ausnahme); gemessen wird, ob die Laufzeit sonst von f, g abhängt. Klasse 0: immer derselbe
+ * Kandidat; Klasse 1: zufällig aus einem Vorrat angenommener Kandidaten. */
+#define KG_POOL 16
+static int32_t kg_pool_f[KG_POOL][FALCON_MAX_N], kg_pool_g[KG_POOL][FALCON_MAX_N];
+static int32_t kg_f[FALCON_MAX_N], kg_g[FALCON_MAX_N], kg_F[FALCON_MAX_N], kg_G[FALCON_MAX_N];
+static falcon_params kg_params;
+
+static void kg_fill_pool(size_t n)
+{
+    kg_params = FALCON_512;
+    kg_params.n = n;
+    falcon_shake256_ctx ctx;
+    falcon_rng rng = shake_rng(&ctx, (const uint8_t *)"dudect-keygen", 13);
+    for (int found = 0; found < KG_POOL;) {
+        if (falcon_sample_short_poly(kg_f, &kg_params, &rng) != FALCON_OK
+            || falcon_sample_short_poly(kg_g, &kg_params, &rng) != FALCON_OK) {
+            abort();
+        }
+        if (falcon_is_invertible_mod_q(kg_f, n) != 1
+            || !(falcon_gram_schmidt_norm(kg_f, kg_g, n, &kg_params) <= 1.17 * sqrt((double)kg_params.q))
+            || !falcon_ct_solve_ntru(kg_F, kg_G, kg_f, kg_g, n, kg_params.q, FALCON_KEYGEN_NORM_BOUND)) {
+            continue;
+        }
+        memcpy(kg_pool_f[found], kg_f, n * sizeof kg_f[0]);
+        memcpy(kg_pool_g[found], kg_g, n * sizeof kg_g[0]);
+        found++;
+    }
+}
+
+/* Beide Klassen lesen den ganzen Vorrat und wählen über eine Maske: Würde nur der gewählte Eintrag
+ * kopiert, bliebe Eintrag 0 (Klasse 0) im Cache, während Klasse 1 andere Zeilen verdrängt (etwa die
+ * Tabellen der FFT); das ergab Scheinlecks von |t| um 10 ohne DIT. */
+static void select_from_pool(int32_t *dst, int32_t pool[][FALCON_MAX_N], size_t idx, size_t n)
+{
+    for (size_t i = 0; i < KG_POOL; i++) {
+        int32_t m = -(int32_t)(i == idx);
+        __asm__("" : "+r"(m));
+        for (size_t j = 0; j < n; j++) {
+            dst[j] ^= m & (pool[i][j] ^ dst[j]);
+        }
+    }
+}
+
+static void prep_keygen(int cls)
+{
+    size_t i = (size_t)pick_u64(cls, 1 + prng() % (KG_POOL - 1), 0);
+    select_from_pool(kg_f, kg_pool_f, i, kg_params.n);
+    select_from_pool(kg_g, kg_pool_g, i, kg_params.n);
+}
+
+static void run_keygen(void)
+{
+    size_t n = kg_params.n;
+    uint64_t good = (uint64_t)(falcon_is_invertible_mod_q(kg_f, n) == 1);
+    good &= (uint64_t)(falcon_gram_schmidt_norm(kg_f, kg_g, n, &kg_params) <= 1.17 * sqrt((double)kg_params.q));
+    good &= falcon_ct_solve_ntru(kg_F, kg_G, kg_f, kg_g, n, kg_params.q, FALCON_KEYGEN_NORM_BOUND);
+    if (!good) {
+        abort(); /* alle Kandidaten im Vorrat sind angenommen */
+    }
+}
+
+/* Teile des Versuchs (zum Eingrenzen): nur Invertierbarkeit und gamma; nur xgcd unten. */
+static void run_keygen_checks(void)
+{
+    size_t n = kg_params.n;
+    uint64_t good = (uint64_t)(falcon_is_invertible_mod_q(kg_f, n) == 1);
+    good &= (uint64_t)(falcon_gram_schmidt_norm(kg_f, kg_g, n, &kg_params) <= 1.17 * sqrt((double)kg_params.q));
+    sink_u = good;
+}
+
+static void run_keygen_inv(void)
+{
+    sink_u = (uint64_t)falcon_is_invertible_mod_q(kg_f, kg_params.n);
+}
+
+static void run_keygen_gamma(void)
+{
+    sink_d = falcon_gram_schmidt_norm(kg_f, kg_g, kg_params.n, &kg_params);
+}
+
+/* Feldnormen bis unten (m = 1) für alle Kandidaten im Vorrat, nicht gemessen. */
+#define KG_XL 120
+static uint32_t kg_pool_a[KG_POOL][KG_XL], kg_pool_b[KG_POOL][KG_XL], kg_a[KG_XL], kg_b[KG_XL];
+static size_t kg_xlen;
+static uint32_t kg_xbits;
+
+static void kg_bottom(uint32_t *out, const int32_t *a, size_t n)
+{
+    /* Mit falcon_big (Referenz) bis m = 1, dann in KG_XL Wörter. */
+    falcon_big *cur = falcon_poly_new(n), *next = falcon_poly_new(n);
+    falcon_poly_from_ints(cur, a, n);
+    for (size_t m = n; m > 1; m /= 2) {
+        (void)falcon_field_norm(next, cur, m);
+        falcon_big *t = cur;
+        cur = next;
+        next = t;
+    }
+    big_to_fi(out, KG_XL, &cur[0]);
+    falcon_poly_free(cur, n);
+    falcon_poly_free(next, n);
+}
+
+static void prep_xgcd_512(int cls)
+{
+    if (kg_xlen == 0) {
+        if (kg_params.n != 512) {
+            kg_fill_pool(512);
+        }
+        for (int i = 0; i < KG_POOL; i++) {
+            kg_bottom(kg_pool_a[i], kg_pool_f[i], 512);
+            kg_bottom(kg_pool_b[i], kg_pool_g[i], 512);
+        }
+        kg_xlen = 113; /* wie in ntrusolve.c für Falcon-512 unten (Schranke 3595 Bit) */
+        kg_xbits = 3595;
+    }
+    size_t idx = (size_t)pick_u64(cls, 1 + prng() % (KG_POOL - 1), 0);
+    for (size_t i = 0; i < KG_POOL; i++) { /* wie select_from_pool */
+        uint32_t m = (uint32_t)0 - (uint32_t)(i == idx);
+        __asm__("" : "+r"(m));
+        for (size_t j = 0; j < KG_XL; j++) {
+            kg_a[j] ^= m & (kg_pool_a[i][j] ^ kg_a[j]);
+            kg_b[j] ^= m & (kg_pool_b[i][j] ^ kg_b[j]);
+        }
+    }
+}
+
+static void run_xgcd(void)
+{
+    static uint32_t u[KG_XL], v[KG_XL];
+    if (!falcon_ct_xgcd(u, v, kg_a, kg_b, kg_xlen, kg_xbits)) {
+        abort();
+    }
+}
+
+static void prep_keygen_128(int cls)
+{
+    if (kg_params.n != 128) {
+        kg_fill_pool(128);
+    }
+    prep_keygen(cls);
+}
+
+static void prep_keygen_512(int cls)
+{
+    if (kg_params.n != 512) {
+        kg_fill_pool(512);
+    }
+    prep_keygen(cls);
+}
+
 int main(int argc, char **argv)
 {
     double scale = argc > 1 ? atof(argv[1]) : 1.0;
@@ -386,10 +549,20 @@ int main(int argc, char **argv)
         {"Multiplikation, fest = 4.0", 200000, prep_fp_simple, run_fmul},
         {"SamplerZ (32 Aufrufe)", 200000, prep_samplerz, run_samplerz},
         {"sign (Falcon-512)", 20000, prep_sign, run_sign},
+        {"keygen-Versuch (n = 128)", 20000, prep_keygen_128, run_keygen},
+        {"keygen-Versuch (Falcon-512)", 4000, prep_keygen_512, run_keygen},
+        {"keygen-Prüfungen (Falcon-512)", 100000, prep_keygen_512, run_keygen_checks},
+        {"keygen-xgcd (Falcon-512)", 20000, prep_xgcd_512, run_xgcd},
+        {"keygen-invertierbar (Falcon-512)", 200000, prep_keygen_512, run_keygen_inv},
+        {"keygen-gamma (Falcon-512)", 200000, prep_keygen_512, run_keygen_gamma},
     };
+    const char *only = argc > 2 ? argv[2] : NULL;
     printf("%-26s %9s  %-30s  %s\n", "Test", "Messungen", "Mittel Klasse 0 / 1", "Ergebnis");
     for (size_t i = 0; i < sizeof tests / sizeof tests[0]; i++) {
         test_case t = tests[i];
+        if (only != NULL && strstr(t.name, only) == NULL) {
+            continue;
+        }
         t.count = (size_t)((double)t.count * scale);
         run_test(&t);
     }

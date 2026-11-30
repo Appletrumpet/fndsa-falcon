@@ -6,6 +6,8 @@
 #include "params.h"
 #include "poly.h"
 #include "vectors.h"
+#include "ref_poly.h"
+#include "ref_ntrugen.h"
 
 #define CAP FALCON_MAX_N
 

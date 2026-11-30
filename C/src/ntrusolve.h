@@ -1,7 +1,8 @@
 /*
  * NTRUSolve mit konstanter Laufzeit (Z2): Bausteine auf Zahlen und Polynomen fester Breite
- * (fixint.h, fixpoly.h). Gleiche Ergebnisse wie ntrugen.c, solange dort Reduce innerhalb der festen
- * Rundenzahl konvergiert. Alg. 6, 7, §4.4.3.
+ * (fixint.h, fixpoly.h). Gleiche Ergebnisse wie die Referenzfassung mit variabler Laufzeit
+ * (tests/ref_ntrugen.h: falcon_solve_ntru, falcon_reduce, ...), solange dort Reduce innerhalb der
+ * festen Rundenzahl konvergiert. Alg. 6, 7, §4.4.3.
  */
 #ifndef FALCON_NTRUSOLVE_H
 #define FALCON_NTRUSOLVE_H
@@ -29,12 +30,14 @@ uint32_t falcon_ct_round_dd(uint32_t *k, size_t klen, falcon_dd x, int32_t exp);
 /* Reduce (Alg. 7) mit genau `rounds` Runden, wie falcon_reduce: k in double-double, Skalierung 350 / 500
  * Bit. Nach k = 0 ändern weitere Runden nichts; daher dasselbe Ergebnis wie falcon_reduce, sobald dieses
  * innerhalb von `rounds` Runden konvergiert. f, g: m Koeffizienten zu flen Wörtern; F, G: zu Flen
- * Wörtern, werden ersetzt; k: klen Wörter. tmp: m (klen + Flen) Wörter.
- * 1, wenn |f̂|² + |ĝ|² überall endlich positiv ist, jedes k in klen Wörter passt und danach k = 0
+ * Wörtern, werden ersetzt. k hat in Runde r höchstens kbits - r progress Bit (mindestens 31): Reduce
+ * verkleinert F, G je Runde um mindestens progress Bit, also auch k; progress = 0 hält die Breite fest.
+ * tmp: m (Flen + Wörter von kbits + 1) Wörter.
+ * 1, wenn |f̂|² + |ĝ|² überall endlich positiv ist, jedes k in seine Breite passt und danach k = 0
  * gilt (konvergiert); sonst 0 (der Aufrufer verwirft dann den Kandidaten). Die Aufrufer wählen Flen
- * so, dass k f in Flen Wörter passt. */
+ * so, dass k f hineinpasst. */
 uint32_t falcon_ct_reduce(const uint32_t *f, const uint32_t *g, size_t flen, uint32_t *F, uint32_t *G, size_t Flen,
-                          size_t klen, size_t m, unsigned rounds, uint32_t *tmp);
+                          uint32_t kbits, uint32_t progress, size_t m, unsigned rounds, uint32_t *tmp);
 
 /* Schranke für ‖f‖² und ‖g‖² in keygen: ‖f‖² + ‖g‖² <= 1,17² q < 16 823 (erster Teil von gamma). */
 #define FALCON_KEYGEN_NORM_BOUND 16823u

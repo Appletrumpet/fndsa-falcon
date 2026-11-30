@@ -16,7 +16,7 @@ DEBUG_CFLAGS = $(BASE_CFLAGS) -O0 -g -fsanitize=address,undefined -fno-sanitize-
 RELEASE_CFLAGS = $(BASE_CFLAGS) -O2
 
 SRC = $(wildcard src/*.c)
-SUPPORT = tests/vectors.c
+SUPPORT = tests/vectors.c tests/bigint.c tests/ref_poly.c tests/ref_ntrugen.c
 TESTS = $(patsubst tests/%.c,%,$(filter-out $(SUPPORT),$(wildcard tests/test_*.c)))
 
 .PHONY: test test-release bench dudect clean
