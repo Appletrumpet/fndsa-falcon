@@ -655,6 +655,15 @@ async function sendChat(e) {
 // Gleiche Nachricht und gleicher Seed für alle drei; danach prüft jede
 // Implementierung die Signaturen der anderen.
 let comparing = false;
+// Keygen-Weg von Rust im Vergleich: false = wie C und Python, true = Referenz
+let rustReference = false;
+
+function setRustKeygen(reference) {
+  rustReference = reference;
+  $('cmp-rust-compat').setAttribute('aria-pressed', String(!reference));
+  $('cmp-rust-ref').setAttribute('aria-pressed', String(reference));
+  $('cmp-rust-meta').textContent = reference ? 'WASM · Referenz' : 'WASM · wie C';
+}
 
 function cmpCol(id) {
   const col = document.querySelector(`.cmp[data-impl="${id}"]`);
@@ -677,6 +686,7 @@ async function runCompare() {
   const msg = new TextEncoder().encode($('cmp-msg').value);
   const seed = random(48);
   const results = {};
+  const reference = rustReference; // Wahl beim Start, auch wenn umgeschaltet wird
   $('cmp-cross').textContent = 'Jede Signatur wird von allen drei Implementierungen geprüft.';
   $('cmp-seed').textContent = 'Alle drei erzeugen ihr Schlüsselpaar aus denselben 48 Bytes.';
   for (const id of ORDER) {
@@ -693,7 +703,7 @@ async function runCompare() {
       await eng.load();
       col.state('run', 'Keygen …');
       await nextFrame();
-      const kp = await eng.keygen(logn(), seed.slice());
+      const kp = await eng.keygen(logn(), seed.slice(), { reference });
       col.set('keygen', fmtMs(kp.ms));
       col.set('fp', `${hexOf(kp.pk.subarray(1, 5))}…`);
       col.state('run', 'Sign …');
@@ -757,6 +767,11 @@ async function runCompare() {
   if (same('c', 'python') && same('rust', 'c')) {
     line.className = 'ok';
     line.textContent = '✓ alle drei erzeugen denselben Public Key';
+  } else if (same('c', 'python') && results.rust && reference) {
+    line.className = 'ok';
+    line.textContent = '✓ C und Python: bitgleicher Public Key';
+    note.textContent =
+      'Rust nutzt hier den Keygen der Referenzimplementierung (NIST-KAT) und kommt deshalb aus demselben Seed zu einem anderen, ebenso gültigen Schlüssel. Mit „Rust wie C“ erzeugen alle drei denselben.';
   } else if (same('c', 'python') && !results.rust) {
     line.className = 'ok';
     line.textContent = '✓ C und Python: bitgleicher Public Key';
@@ -869,6 +884,8 @@ function wire() {
   $('sign-msg').addEventListener('input', updateSignMsgMeta);
 
   $('cmp-run').addEventListener('click', runCompare);
+  $('cmp-rust-compat').addEventListener('click', () => setRustKeygen(false));
+  $('cmp-rust-ref').addEventListener('click', () => setRustKeygen(true));
   $('cmp-msg').addEventListener('input', updateCmpMsgMeta);
   document.addEventListener('keydown', onKey);
 }

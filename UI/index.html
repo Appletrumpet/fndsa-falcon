@@ -215,7 +215,7 @@
     </section>
     <section class="row three" id="cmp-cols">
       <article class="tile cmp" data-impl="rust">
-        <div class="tile-head"><span class="cmp-name">Rust</span><span class="meta">WASM</span></div>
+        <div class="tile-head"><span class="cmp-name">Rust</span><span class="meta" id="cmp-rust-meta">WASM · wie C</span></div>
         <dl class="cmp-vals">
           <dt>Keygen</dt><dd data-k="keygen">–</dd>
           <dt>Sign</dt><dd data-k="sign">–</dd>
@@ -261,8 +261,12 @@
     <section class="controls">
       <div class="group">
         <button class="primary" id="cmp-run">Alle starten</button>
+        <div class="segmented" role="group" aria-label="Keygen von Rust">
+          <button id="cmp-rust-compat" aria-pressed="true">Rust wie C</button>
+          <button id="cmp-rust-ref" aria-pressed="false">Rust wie Referenz (KAT)</button>
+        </div>
       </div>
-      <p class="hint">Sign und Verify als Mittel aus mehreren Läufen; Keygen einmal. Python läuft in Pyodide und ist deshalb deutlich langsamer.</p>
+      <p class="hint">Rust hat zwei Keygen-Wege: „wie C“ erzeugt aus dem Seed denselben Schlüssel wie C und Python, „wie Referenz“ den der Referenzimplementierung (NIST-KAT). Sign und Verify als Mittel aus mehreren Läufen; Keygen einmal. Python läuft in Pyodide und ist deshalb deutlich langsamer.</p>
     </section>
   </main>
 

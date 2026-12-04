@@ -12,7 +12,8 @@ Entscheidungen in [Rust/UI-PLAN.md](../Rust/UI-PLAN.md) (Abschnitt 12).
   Implementierung, mit der Prüfen, Signieren und Chat rechnen. Die Wahl
   bleibt beim nächsten Öffnen erhalten.
 - **Vergleich:** gleiche Nachricht und gleicher Seed für alle drei
-  Implementierungen; danach prüft jede die Signaturen der anderen.
+  Implementierungen; danach prüft jede die Signaturen der anderen. Der
+  Keygen von Rust ist wählbar: wie C oder wie die Referenz (NIST-KAT).
 
 ## Bauen und starten
 
@@ -53,6 +54,13 @@ Keygen (`keygen_compat_from_seed`, Feature `compat-keygen`, siehe
 (NIST-KAT). Selten (etwa jeder hundertste Seed) hat der Schlüssel |F| oder
 |G| > 127: C und Python behalten ihn, Rust meldet einen Fehler. Signaturen
 prüfen alle drei gegenseitig.
+
+Im Vergleich lässt sich der Keygen von Rust umschalten: „Rust wie C“
+(`new Signer`, C-kompatibel, Standard) oder „Rust wie Referenz (KAT)“
+(`Signer.reference`, `keygen_from_seed`). Mit der Referenz erzeugt Rust aus
+demselben Seed einen anderen, ebenso gültigen Schlüssel; die Seite erklärt
+das unter „Gleicher Seed“. Signieren, Prüfen und Chat nutzen immer den
+C-kompatiblen Weg.
 
 Nur zur Vorführung: Auf WebAssembly gelten die Prüfungen der konstanten
 Laufzeit nicht, und Pyodide ist um ein Vielfaches langsamer als natives

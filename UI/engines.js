@@ -3,7 +3,9 @@
 // läuft; Rust und C rechnen direkt im Hauptthread.
 //
 //   load()                         → lädt beim ersten Gebrauch
-//   keygen(logn, seed48)           → { key, pk, skLen, ms }
+//   keygen(logn, seed48, opts)     → { key, pk, skLen, ms }
+//                                    opts.reference (nur Rust): Keygen der
+//                                    Referenz statt C-kompatibel
 //   sign(key, msg, random40)       → { sig, ms }
 //   verify(pk, sig, msg, runs)     → { accepted, failedAt, norm, bound, micros }
 //                                    wirft bei ungültigem Public Key oder
@@ -33,9 +35,11 @@ const rust = {
     await initRust();
     rust.version = rustVersion();
   }),
-  async keygen(logn, seed) {
+  async keygen(logn, seed, opts = {}) {
     const t0 = performance.now();
-    const s = new Signer(logn, seed);
+    // Standard: gleicher Seed, gleicher Schlüssel wie C und Python;
+    // reference: Keygen der Referenz (NIST-KAT), anderer Schlüssel
+    const s = opts.reference ? Signer.reference(logn, seed) : new Signer(logn, seed);
     const ms = performance.now() - t0;
     return { key: s, pk: s.publicKey, skLen: s.secretKeyLength, ms };
   },

@@ -20,7 +20,8 @@
 //! Secret Key liegt im Speicher der Seite und wird beim Verwerfen gelöscht.
 
 use fndsa::{
-    keygen_compat_from_seed, Error, LogN, Signature, SigningKey, VerifyStep, VerifyingKey,
+    keygen_compat_from_seed, keygen_from_seed, Error, LogN, Signature, SigningKey, VerifyStep,
+    VerifyingKey,
 };
 use rand_core::{CryptoRng, RngCore};
 use sha3::digest::{ExtendableOutput, Update, XofReader};
@@ -135,18 +136,29 @@ pub struct Signer {
     pk: Vec<u8>,
 }
 
+/// Welcher Keygen-Weg von Rust.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeygenMode {
+    /// `keygen_compat_from_seed`: gleicher Seed, gleicher Schlüssel wie C
+    /// und Python (COMPAT-PLAN.md).
+    Compat,
+    /// `keygen_from_seed`: wie die Referenzimplementierung; aus den
+    /// NIST-Seeds entstehen die KAT-Schlüssel.
+    Reference,
+}
+
 impl Signer {
-    /// Keygen aus genau 48 Bytes Seed; logn 9 (Falcon-512) oder 10. Wie C
-    /// und Python (gleicher Seed, gleicher Schlüssel).
-    pub fn generate(logn: u32, seed: &[u8]) -> Result<Signer, String> {
-        if seed.len() != 48 {
-            return Err(format!(
-                "Seed muss 48 Bytes lang sein, nicht {}",
-                seed.len()
-            ));
-        }
+    /// Keygen aus genau 48 Bytes Seed; logn 9 (Falcon-512) oder 10.
+    pub fn generate(logn: u32, seed: &[u8], mode: KeygenMode) -> Result<Signer, String> {
+        let seed: &[u8; 48] = seed
+            .try_into()
+            .map_err(|_| format!("Seed muss 48 Bytes lang sein, nicht {}", seed.len()))?;
         let logn = LogN::new(logn).map_err(|e| e.to_string())?;
-        let (sk, pk) = keygen_compat_from_seed(logn, seed).map_err(|e| match e {
+        let keys = match mode {
+            KeygenMode::Compat => keygen_compat_from_seed(logn, seed),
+            KeygenMode::Reference => keygen_from_seed(logn, seed),
+        };
+        let (sk, pk) = keys.map_err(|e| match e {
             // C und Python behalten diesen Schlüssel (COMPAT-PLAN.md, K2)
             Error::KeyOutOfRange => concat!(
                 "Schlüssel aus diesem Seed hat |F| oder |G| > 127; ",
@@ -183,7 +195,13 @@ impl Signer {
     /// Neues Schlüsselpaar; `seed`: 48 Bytes aus `crypto.getRandomValues`.
     #[wasm_bindgen(constructor)]
     pub fn new(logn: u32, seed: &[u8]) -> Result<Signer, JsError> {
-        Signer::generate(logn, seed).map_err(|e| JsError::new(&e))
+        Signer::generate(logn, seed, KeygenMode::Compat).map_err(|e| JsError::new(&e))
+    }
+
+    /// Neues Schlüsselpaar mit dem Keygen der Referenz (NIST-KAT); aus
+    /// demselben Seed ein anderer Schlüssel als in C und Python.
+    pub fn reference(logn: u32, seed: &[u8]) -> Result<Signer, JsError> {
+        Signer::generate(logn, seed, KeygenMode::Reference).map_err(|e| JsError::new(&e))
     }
 
     /// Public Key (897 bzw. 1793 Bytes).
@@ -218,7 +236,7 @@ mod tests {
     #[test]
     fn keygen_sign_verify() {
         for logn in [9, 10] {
-            let s = Signer::generate(logn, &[logn as u8; 48]).unwrap();
+            let s = Signer::generate(logn, &[logn as u8; 48], KeygenMode::Compat).unwrap();
             assert_eq!(s.public_key().len(), if logn == 9 { 897 } else { 1793 });
             let sig = s.sign_bytes(b"Hallo Bern", &[7; 32]).unwrap();
             assert_eq!(sig.len(), if logn == 9 { 666 } else { 1280 });
@@ -232,7 +250,7 @@ mod tests {
 
     #[test]
     fn flipped_bits_fail_at_expected_step() {
-        let s = Signer::generate(9, &[1; 48]).unwrap();
+        let s = Signer::generate(9, &[1; 48], KeygenMode::Compat).unwrap();
         let sig = s.sign_bytes(b"m", &[2; 40]).unwrap();
         // Salt: Norm zu gross
         let mut bad = sig.clone();
@@ -253,18 +271,18 @@ mod tests {
 
     #[test]
     fn invalid_inputs_give_errors() {
-        let s = Signer::generate(9, &[3; 48]).unwrap();
+        let s = Signer::generate(9, &[3; 48], KeygenMode::Compat).unwrap();
         let sig = s.sign_bytes(b"m", &[4; 32]).unwrap();
         let e = verify_bytes(&[0x09, 1, 2], &sig, b"m").unwrap_err();
         assert!(e.starts_with("Public Key:"), "{e}");
         let e = verify_bytes(&s.public_key(), &sig[..10], b"m").unwrap_err();
         assert!(e.starts_with("Signatur:"), "{e}");
-        assert!(Signer::generate(9, &[0; 47]).is_err());
-        assert!(Signer::generate(8, &[0; 48]).is_err());
-        assert!(Signer::generate(11, &[0; 48]).is_err());
+        assert!(Signer::generate(9, &[0; 47], KeygenMode::Compat).is_err());
+        assert!(Signer::generate(8, &[0; 48], KeygenMode::Compat).is_err());
+        assert!(Signer::generate(11, &[0; 48], KeygenMode::Compat).is_err());
         assert!(s.sign_bytes(b"m", &[0; 31]).is_err());
         // Signatur von 1024 gegen Schlüssel von 512: Schritt Dekodieren
-        let s10 = Signer::generate(10, &[5; 48]).unwrap();
+        let s10 = Signer::generate(10, &[5; 48], KeygenMode::Compat).unwrap();
         let sig10 = s10.sign_bytes(b"m", &[6; 32]).unwrap();
         let r = verify_bytes(&s.public_key(), &sig10, b"m").unwrap();
         assert_eq!(r.failed_at, Some(0));
@@ -272,7 +290,7 @@ mod tests {
 
     #[test]
     fn same_random_same_signature() {
-        let s = Signer::generate(9, &[8; 48]).unwrap();
+        let s = Signer::generate(9, &[8; 48], KeygenMode::Compat).unwrap();
         assert_eq!(
             s.sign_bytes(b"m", &[9; 32]).unwrap(),
             s.sign_bytes(b"m", &[9; 32]).unwrap()
@@ -284,5 +302,21 @@ mod tests {
         assert_eq!(s.secret_key_length(), 1281);
         assert_eq!(s.logn(), 9);
         assert!(version().contains("fndsa-wasm"));
+    }
+
+    /// Beide Keygen-Wege geben gültige Schlüssel; der Referenz-Weg ist
+    /// derselbe wie `fndsa::keygen_from_seed`, der andere nicht.
+    #[test]
+    fn keygen_modes() {
+        let seed = [7u8; 48];
+        let compat = Signer::generate(9, &seed, KeygenMode::Compat).unwrap();
+        let reference = Signer::generate(9, &seed, KeygenMode::Reference).unwrap();
+        let (_, pk) = keygen_from_seed(LogN::new(9).unwrap(), &seed).unwrap();
+        assert_eq!(reference.pk, pk.to_bytes());
+        assert_ne!(compat.pk, reference.pk);
+        for s in [&compat, &reference] {
+            let sig = s.sign_bytes(b"m", &[1; 40]).unwrap();
+            assert!(verify_bytes(&s.pk, &sig, b"m").unwrap().accepted);
+        }
     }
 }
