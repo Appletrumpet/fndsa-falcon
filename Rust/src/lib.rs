@@ -7,6 +7,12 @@
 //! (`SigningKey::try_sign`); auf aarch64 wird das DIT-Flag gesetzt
 //! (`dit_available`).
 //!
+//! **Zwei getrennte Keygen-Wege:** `keygen` und `keygen_from_seed` (Standard,
+//! wie die Referenz, ergibt die NIST-KAT-Schlüssel) und, nur mit dem Feature
+//! `compat-keygen`, `keygen_compat_from_seed` (gleiche Schlüssel wie die
+//! C- und die Python-Implementierung, eigener Code in `src/compat/`,
+//! COMPAT-PLAN.md). Sign und Verify sind für beide gleich.
+//!
 //! ```no_run
 //! use fndsa::{keygen, LogN, Signature, SigningKey, VerifyingKey};
 //! # struct R; impl rand_core::RngCore for R { fn next_u32(&mut self) -> u32 { 0 }
@@ -24,6 +30,8 @@
 
 #![warn(missing_docs)]
 
+#[cfg(feature = "compat-keygen")]
+mod compat;
 mod ct;
 mod encoding;
 mod falcon;
@@ -155,6 +163,9 @@ pub enum Error {
     /// Kein gültiger Falcon-Schlüssel: G passt nicht in 8 Bit, fG − gF ≠ q
     /// oder die Basis ist zu schlecht (σ′ ausserhalb von [σmin, σmax]).
     InvalidKey,
+    /// `keygen_compat_from_seed` hat nach 5000 Versuchen keinen Schlüssel
+    /// gefunden (wie `MAX_ATTEMPTS` in C; praktisch nie).
+    KeygenFailed,
     /// Sign hat einen Fehler im Rechner erkannt (Fault-Schutz): der
     /// Schlüssel im Speicher ist verändert, oder dreimal hintereinander
     /// bestand die Signatur Verify nicht bzw. war unplausibel kurz. Es
@@ -171,6 +182,7 @@ impl fmt::Display for Error {
             Error::KeyOutOfRange => write!(f, "Schlüssel passt nicht ins Secret-Key-Format"),
             Error::NotInvertible => write!(f, "f ist modulo q nicht invertierbar"),
             Error::InvalidKey => write!(f, "kein gültiger Falcon-Schlüssel"),
+            Error::KeygenFailed => write!(f, "nach 5000 Versuchen kein Schlüssel gefunden"),
             Error::FaultDetected => {
                 write!(f, "Fehler im Rechner erkannt, keine Signatur ausgegeben")
             }
@@ -570,6 +582,44 @@ pub fn keygen_from_seed(logn: LogN, seed: &[u8; 48]) -> Result<(SigningKey, Veri
     let sk = SigningKey::from_polys(params, &k.f, &k.g, &k.big_f)
         .expect("Keygen liefert einen gültigen Schlüssel");
     debug_assert_eq!(sk.vk.h, k.h);
+    let vk = sk.verifying_key();
+    Ok((sk, vk))
+}
+
+/// Schlüsselpaar aus einem Seed wie `falcon_keygen` in C und
+/// `falcon.keygen` in Python: Gleicher Seed (beliebige Länge, die
+/// Oberfläche nutzt 48 Bytes) ergibt byte-genau denselben Schlüssel wie
+/// dort. Nicht kompatibel mit den NIST-KAT; dafür `keygen_from_seed`.
+///
+/// Konstante Laufzeit wie `keygen_from_seed`, mit einer Ausnahme: BerExp
+/// verbraucht wie Alg. 14 (und wie C und Python) nur die Bytes bis zum
+/// ersten Unterschied, diese Zahl wird frei (COMPAT-PLAN.md, K1).
+///
+/// Fehler: `UnsupportedLogN`; `KeyOutOfRange`, wenn ein Koeffizient von
+/// f, g, F oder G nicht in 8 Bit passt (C und Python behalten so einen
+/// Schlüssel, Rust kann ihn nicht halten; selten, K2); `InvalidKey`, wenn
+/// der Falcon-Baum nicht in [σmin, σmax] liegt (in C ebenfalls ein Fehler);
+/// `KeygenFailed` nach 5000 Fehlversuchen.
+#[cfg(feature = "compat-keygen")]
+pub fn keygen_compat_from_seed(logn: LogN, seed: &[u8]) -> Result<(SigningKey, VerifyingKey), Error> {
+    let params = logn.params().ok_or(Error::UnsupportedLogN)?;
+    let _dit = ct::DitGuard::new();
+    let mut rng = compat::stream::ShakeStream::new(seed);
+    let (f, g, big_f, big_g) =
+        compat::keygen::generate(params.n(), params, &mut rng).ok_or(Error::KeygenFailed)?;
+    // Alle vier in [−127, 127]? Ohne Verzweigung, nur das Ergebnis wird frei.
+    let out_of_range = f
+        .iter()
+        .chain(g.iter())
+        .chain(big_f.iter())
+        .chain(big_g.iter())
+        .fold(0u32, |acc, &x| acc | ((x.wrapping_add(127) as u32) > 254) as u32);
+    if ct::declassify(out_of_range) != 0 {
+        return Err(Error::KeyOutOfRange);
+    }
+    let to_i8 = |a: &[i32]| Zeroizing::new(a.iter().map(|&x| x as i8).collect::<Vec<i8>>());
+    let (f8, g8, bf8) = (to_i8(&f), to_i8(&g), to_i8(&big_f));
+    let sk = SigningKey::from_polys(params, &f8, &g8, &bf8)?;
     let vk = sk.verifying_key();
     Ok((sk, vk))
 }

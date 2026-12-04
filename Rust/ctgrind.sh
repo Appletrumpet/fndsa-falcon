@@ -29,10 +29,11 @@ build() {
     env CARGO_TARGET_DIR="$BASE/$name" "$@" --example ctgrind -q
 }
 
+# compat-keygen: der C-kompatible Keygen (COMPAT-PLAN.md) wird mitgeprüft.
 build release CARGO_PROFILE_RELEASE_DEBUG=true \
-    cargo build --release --features ctgrind
+    cargo build --release --features ctgrind,compat-keygen
 build opt0 CARGO_PROFILE_DEV_OVERFLOW_CHECKS=false CARGO_PROFILE_DEV_DEBUG_ASSERTIONS=false \
-    cargo build --features ctgrind
+    cargo build --features ctgrind,compat-keygen
 BINS=("$BASE/release/release/examples/ctgrind" "$BASE/opt0/debug/examples/ctgrind")
 
 if [ "$MATRIX" = 1 ]; then

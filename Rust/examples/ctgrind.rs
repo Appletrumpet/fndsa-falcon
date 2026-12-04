@@ -78,4 +78,22 @@ fn main() {
         }
         println!("n = {}: Keygen, Laden, Sign, Verify fertig", logn.n());
     }
+
+    // C-kompatibler Keygen (COMPAT-PLAN.md): erlaubte Freigaben dort sind
+    // „Kandidat verwerfen“, die Annahme je SamplerZ-Runde und die Zahl der
+    // in BerExp verbrauchten Bytes (K1).
+    #[cfg(feature = "compat-keygen")]
+    for logn in [LogN::FALCON_512, LogN::FALCON_1024] {
+        let mut seed = *b"ctgrind-compat-seed";
+        ctgrind::poison(&mut seed);
+        match fndsa::keygen_compat_from_seed(logn, &seed) {
+            Ok((sk, pk)) => {
+                let mut rng = Rng(0x9abc_def0);
+                let sig = sk.sign(b"compat", &mut rng);
+                assert!(pk.verify(b"compat", &sig));
+            }
+            Err(e) => println!("n = {}: {e}", logn.n()),
+        }
+        println!("n = {}: C-kompatibler Keygen fertig", logn.n());
+    }
 }

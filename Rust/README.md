@@ -34,6 +34,24 @@ assert!(pk.verify(msg, &sig));
 Seed (48 Bytes); mit den Seeds der NIST-KAT-Dateien entstehen byte-genau
 die KAT-Schlüssel.
 
+### Zwei getrennte Keygen-Wege
+
+| | Standard (Referenz) | C-kompatibel |
+|---|---|---|
+| Funktion | `keygen`, `keygen_from_seed` | `keygen_compat_from_seed` |
+| Feature | immer da | nur mit `--features compat-keygen` |
+| Code | `src/ntrugen.rs`, `src/zint.rs`, `src/fft_ref.rs` | nur `src/compat/` |
+| gleicher Seed ergibt | die NIST-KAT-Schlüssel | dieselben Schlüssel wie `C/` und `Python/` |
+| konstante Laufzeit | streng (L7) | streng bis auf die Zahl der Bytes in BerExp (K1) |
+| Plan | PLAN.md | COMPAT-PLAN.md |
+
+Die beiden Wege teilen keinen Keygen-Code: `src/compat/` hat eigenen
+Bytestrom, eigenes NTRUSolve (aus `C/src/ntrusolve.c`) und eigene
+double-double-FFT. Gemeinsam sind nur die Bausteine, die beide brauchen
+und die schon bitgleich mit Python sind (SamplerZ, FFT, NTT, `Fpr`), und
+`SigningKey`. Sign und Verify sind für beide gleich. Ohne das Feature wird
+`src/compat/` gar nicht übersetzt.
+
 Laufzeit nach dem Messprotokoll aus PLAN.md 5.2 (Median, Release, ein
 Thread, AMD Zen 3 unter Windows 11; Faktor = Python / Rust):
 
@@ -342,15 +360,25 @@ src/
   hashing.rs   HashToPoint (öffentlich, variable Laufzeit erlaubt)
   encoding.rs  Kompression von s₂, pk- und sk-Format
   falcon.rs    Verify, h = g/f, G neu berechnen, Sign
-  ntrugen.rs   Keygen: f, g ziehen, Prüfungen, NTRUSolve (Portierung)
+  ntrugen.rs   Keygen (Standard): f, g ziehen, Prüfungen, NTRUSolve (Portierung)
   zint.rs      Ganzzahlen fester Länge, Rechnen mod p, NTT (Portierung)
   fft_ref.rs   FFT der Referenz (n/2 Werte), nur für NTRUSolve
   keygen_tables.rs  Primzahlen und Wurzeln der Referenz (erzeugt)
   fuzzing.rs   Einstiegspunkte für cargo fuzz (Feature `fuzzing`)
+  compat/      zweiter Keygen-Weg, nur mit Feature `compat-keygen`
+               (COMPAT-PLAN.md): gleiche Schlüssel wie C und Python
+    stream.rs    SHAKE-256-Strom, BerExp-Verbrauch wie Alg. 14 (K1)
+    keygen.rs    Ablauf wie C/src/ntrugen.c: Summe von SamplerZ, γ
+    ntrusolve.rs NTRUSolve wie C/src/ntrusolve.c (ggT, Reduce)
+    fixint.rs, fixpoly.rs  Ganzzahlen und Polynome fester Breite
+    dd.rs, fft_dd.rs, fft_dd_table.rs  double-double und FFT darauf
 tests/         KAT-Tests, Leser für KAT- und Python-Testvektoren;
+               compat_keygen (nur mit Feature): Schlüssel gleich wie C;
                verify_edge (Grenzfälle Verify), statistics (Verteilung
                von s₂), zeroize (Löschtest), soak (Dauertest, --ignored)
-scripts/       Erzeugung von src/fft_table.rs und src/keygen_tables.rs;
+scripts/       Erzeugung von src/fft_table.rs, src/keygen_tables.rs und
+               src/compat/fft_dd_table.rs; gen_compat_vectors.sh:
+               Vergleichsschlüssel aus C (tests/data/compat_keygen.txt);
                bench_python.py: Laufzeit der Python-Version
 examples/      seed_corpus: Start-Korpus für die Fuzz-Ziele;
                ctgrind, dudect: Prüfung der konstanten Laufzeit;

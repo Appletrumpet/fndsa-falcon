@@ -31,10 +31,18 @@ dudect = []
 # Addition, Multiplikation und Wurzel über die Gleitkommaeinheit der Hardware
 # statt emuliert (PLAN.md 3.3, Phase 8); nur für Messungen, nicht Standard.
 native-fpu = []
+# Zweiter Keygen-Weg mit denselben Schlüsseln wie C und Python
+# (COMPAT-PLAN.md): `keygen_compat_from_seed`. Gibt in BerExp die Zahl der
+# verbrauchten Bytes frei (Entscheidung K1), deshalb nicht Standard.
+compat-keygen = []
 
 [profile.test]
 # Die KAT-Tests rechnen viel; ohne Optimierung dauern sie unnötig lange.
 opt-level = 2
+
+[[test]]
+name = "compat_keygen"
+required-features = ["compat-keygen"]
 
 [[example]]
 name = "ctgrind"
