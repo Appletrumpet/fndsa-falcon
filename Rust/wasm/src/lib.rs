@@ -19,7 +19,9 @@
 //! konstanten Laufzeit (PLAN.md §6) gelten für x86-64 und aarch64. Der
 //! Secret Key liegt im Speicher der Seite und wird beim Verwerfen gelöscht.
 
-use fndsa::{keygen_compat_from_seed, Error, LogN, Signature, SigningKey, VerifyStep, VerifyingKey};
+use fndsa::{
+    keygen_compat_from_seed, Error, LogN, Signature, SigningKey, VerifyStep, VerifyingKey,
+};
 use rand_core::{CryptoRng, RngCore};
 use sha3::digest::{ExtendableOutput, Update, XofReader};
 use wasm_bindgen::prelude::*;
@@ -138,13 +140,20 @@ impl Signer {
     /// und Python (gleicher Seed, gleicher Schlüssel).
     pub fn generate(logn: u32, seed: &[u8]) -> Result<Signer, String> {
         if seed.len() != 48 {
-            return Err(format!("Seed muss 48 Bytes lang sein, nicht {}", seed.len()));
+            return Err(format!(
+                "Seed muss 48 Bytes lang sein, nicht {}",
+                seed.len()
+            ));
         }
         let logn = LogN::new(logn).map_err(|e| e.to_string())?;
         let (sk, pk) = keygen_compat_from_seed(logn, seed).map_err(|e| match e {
             // C und Python behalten diesen Schlüssel (COMPAT-PLAN.md, K2)
-            Error::KeyOutOfRange => "Schlüssel aus diesem Seed hat |F| oder |G| > 127;                  C und Python behalten ihn, Rust nicht (wie die Referenz).                  Bitte neuen Seed versuchen."
-                .to_string(),
+            Error::KeyOutOfRange => concat!(
+                "Schlüssel aus diesem Seed hat |F| oder |G| > 127; ",
+                "C und Python behalten ihn, Rust nicht (wie die Referenz). ",
+                "Bitte neuen Seed versuchen."
+            )
+            .to_string(),
             e => e.to_string(),
         })?;
         Ok(Signer {

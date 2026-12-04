@@ -19,6 +19,8 @@
 //! Konstante Laufzeit: keine Verzweigung auf Werten. Die Division nach Smith
 //! wählt ihren Zweig über Masken (`Cplx::div`).
 
+use std::sync::OnceLock;
+
 use zeroize::Zeroizing;
 
 use crate::fft_table::ZETA_BITS;
@@ -97,6 +99,58 @@ impl Cplx {
         let im = (q - p * ratio) / denom;
         Cplx::new(re, Fpr::select(second, im, -im))
     }
+}
+
+/// Vorberechneter Divisor für `Cplx::div`: Fallunterscheidung, Quotient und
+/// Nenner der Division nach Smith hängen nur vom Divisor ab.
+#[derive(Clone, Copy)]
+struct SmithDivisor {
+    second: u64,
+    ratio: Fpr,
+    denom: Fpr,
+}
+
+impl SmithDivisor {
+    /// Dieselben Schritte wie der Anfang von `Cplx::div`.
+    fn new(b: Cplx) -> SmithDivisor {
+        let second = b.re.abs().lt_mask(b.im.abs());
+        let u = Fpr::select(second, b.re, b.im);
+        let v = Fpr::select(second, b.im, b.re);
+        let ratio = v / u;
+        SmithDivisor {
+            second,
+            ratio,
+            denom: u + v * ratio,
+        }
+    }
+}
+
+impl Cplx {
+    /// `self.div(b)` mit vorberechnetem `SmithDivisor::new(b)`: derselbe
+    /// Rest der Rechnung, deshalb bitgleich, aber eine Division, eine
+    /// Multiplikation und eine Addition weniger.
+    fn div_by(self, d: &SmithDivisor) -> Cplx {
+        let p = Fpr::select(d.second, self.re, self.im);
+        let q = Fpr::select(d.second, self.im, self.re);
+        let re = (p + q * d.ratio) / d.denom;
+        let im = (q - p * d.ratio) / d.denom;
+        Cplx::new(re, Fpr::select(d.second, im, -im))
+    }
+}
+
+/// Divisoren 2·ζ(n, k) für `split_fft`, Index wie `ZETA_BITS` (h + k).
+/// Einmal berechnet; hängen nur von den öffentlichen Wurzeln ab.
+fn twice_zeta_divisors() -> &'static [SmithDivisor] {
+    static TABLE: OnceLock<Vec<SmithDivisor>> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        ZETA_BITS
+            .iter()
+            .map(|&(re, im)| {
+                let (re, im) = (Fpr::from_bits(re), Fpr::from_bits(im));
+                SmithDivisor::new(Cplx::new(re.double(), im.double()))
+            })
+            .collect()
+    })
 }
 
 /// ζ(n, k) mit n = 2h, k < h.
@@ -191,14 +245,14 @@ pub fn split_fft(a: &[Cplx]) -> (Poly, Poly) {
     let h = a.len() / 2;
     let mut f0 = Zeroizing::new(Vec::with_capacity(h));
     let mut f1 = Zeroizing::new(Vec::with_capacity(h));
+    let div = &twice_zeta_divisors()[h..2 * h];
     for k in 0..h {
         let (x, y) = (a[k], a[k + h]);
         let sum = x.add(y);
-        let z = zeta(h, k);
-        let twice = Cplx::new(z.re.double(), z.im.double());
         // Division durch 2 ist exakt und gleich dem Halbieren.
         f0.push(Cplx::new(sum.re.half(), sum.im.half()));
-        f1.push(x.sub(y).div(twice));
+        // (x − y)/(2ζ) mit vorberechnetem Divisor, bitgleich mit div
+        f1.push(x.sub(y).div_by(&div[k]));
     }
     (f0, f1)
 }
@@ -254,6 +308,45 @@ mod tests {
         let all = load(name);
         assert!(!all.is_empty(), "{name}: keine Fälle");
         all.into_iter().filter(|c| c.ok()).collect()
+    }
+
+    /// Vorberechneter Divisor gibt Bit für Bit dasselbe wie `Cplx::div`,
+    /// für alle Wurzeln der Tabelle und Zähler über viele Grössenordnungen
+    /// (auch ±0 und Vorzeichenwechsel).
+    #[test]
+    fn div_by_matches_div() {
+        let mut s = 0x005E_ED0F_5317_u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        let val = |r: u64| -> Fpr {
+            match r % 8 {
+                0 => Fpr::ZERO,
+                1 => -Fpr::ZERO,
+                _ => {
+                    let m = (r >> 12) as f64 / (1u64 << 52) as f64 + 1.0;
+                    let e = ((r >> 3) % 120) as i32 - 60;
+                    let x = m * 2f64.powi(e);
+                    Fpr::from_bits(if r & 4 == 0 { x } else { -x }.to_bits())
+                }
+            }
+        };
+        let table = twice_zeta_divisors();
+        for (i, &(re, im)) in ZETA_BITS.iter().enumerate().skip(1) {
+            let b = Cplx::new(Fpr::from_bits(re).double(), Fpr::from_bits(im).double());
+            for _ in 0..200 {
+                let a = Cplx::new(val(next()), val(next()));
+                let (x, y) = (a.div(b), a.div_by(&table[i]));
+                assert_eq!(
+                    (x.re.to_bits(), x.im.to_bits()),
+                    (y.re.to_bits(), y.im.to_bits()),
+                    "Wurzel {i}"
+                );
+            }
+        }
     }
 
     #[test]

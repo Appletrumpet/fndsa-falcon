@@ -173,12 +173,22 @@ pub(crate) fn key_valid_mask(f: &[i8], g: &[i8], big_f: &[i8], big_g: &[i16]) ->
     }
     let mut acc: Zeroizing<Vec<i32>> = Zeroizing::new(vec![0; n]);
     for i in 0..n {
-        for j in 0..n {
-            let p = f[i] as i32 * big_g[j] as i32 - g[i] as i32 * big_f[j] as i32;
-            // xⁿ = −1: Überlauf des Index heisst Vorzeichenwechsel
-            let k = i + j;
-            let wrap = (k >= n) as i32; // öffentlich, hängt nur von i, j ab
-            acc[k & (n - 1)] += p * (1 - 2 * wrap);
+        let (fi, gi) = (f[i] as i32, g[i] as i32);
+        // xⁿ = −1: für j ≥ n − i läuft der Index über und das Vorzeichen
+        // wechselt. Die Grenze hängt nur von i ab (öffentlich), deshalb zwei
+        // Schleifen ohne Maske; das lässt sich auch vektorisieren.
+        let split = n - i;
+        for (a, (&gj, &fj)) in acc[i..]
+            .iter_mut()
+            .zip(big_g[..split].iter().zip(&big_f[..split]))
+        {
+            *a += fi * gj as i32 - gi * fj as i32;
+        }
+        for (a, (&gj, &fj)) in acc[..i]
+            .iter_mut()
+            .zip(big_g[split..].iter().zip(&big_f[split..]))
+        {
+            *a -= fi * gj as i32 - gi * fj as i32;
         }
     }
     bad |= !crate::ct::is_zero_mask((acc[0] - Q as i32) as u32);

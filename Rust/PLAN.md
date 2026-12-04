@@ -610,6 +610,68 @@ ohne Kontext und Pre-Hash-Variante des FIPS-206-Entwurfs.
 | Zufallsquelle liefert nur Nullen | Signatur deterministisch und gültig, kein Leck (gleiches Salt und gleicher Sampler-Seed); Keygen gibt immer denselben Schlüssel, die Zufallsquelle ist Sache des Aufrufers |
 | Verify gültig gegen ungültig | gleiche Laufzeit (18 µs) |
 
+### 5.5 Vergleich mit C und weitere Beschleunigung (04.12.2026)
+
+**Messung** (gemeinsames Messprotokoll, beide im selben Linux-Container,
+Median in µs, Falcon-512 / Falcon-1024):
+
+| | C (Hardware-`double`) | Rust (emuliert) | Rust mit `native-fpu` |
+|---|---|---|---|
+| Keygen | 45 682 / 162 272 | 22 430 / 64 502 | 9 252 / 28 689 |
+| sk laden | 145 / 335 | 5 619 / 13 030 | 1 810 / 4 400 |
+| Sign | 365 / 729 | 5 134 / 11 566 | 2 087 / 4 310 |
+| Verify | 33 / 67 | 19 / 41 | 26 / 41 |
+
+Den grössten Teil des Abstands macht das emulierte Gleitkomma (Entscheidung
+PLAN.md 3.3, keine Gleitkommaeinheit auf geheimen Daten); auch mit
+`native-fpu` (Division weiter emuliert) bleibt Sign etwa sechsmal
+langsamer als C. Verify und der Keygen der Referenz sind in Rust schneller.
+
+**Profil** (Callgrind, Sign Falcon-512): rund 51 % der Befehle in der
+emulierten Addition; nach Aufrufer ffSampling etwa 50 % (davon `split_fft`
+30 %, vor allem die Division durch 2ζ nach Smith), Prüfsumme des Schlüssels
+(Fault-Schutz, SHAKE256 über rund 120 kB, zweimal je Signatur) 16 %, FFT und
+inverse FFT rund 20 %, SamplerZ 8 %.
+
+**Umgesetzt, bitgleich und ohne neue Annahme zur konstanten Laufzeit:**
+
+| Änderung | Wirkung |
+|---|---|
+| `split_fft`: Fallunterscheidung, Quotient und Nenner der Division nach Smith für den Divisor 2ζ einmal vorberechnet (`SmithDivisor`, Tabelle nach den öffentlichen Wurzeln); je Element eine Division, eine Multiplikation und eine Addition weniger | bitgleich mit `Cplx::div` (Test `div_by_matches_div`, alle Wurzeln, 200 Zähler je Wurzel), alle Python-Vektoren und `flow.sign` byte-genau |
+| `key_valid_mask` (fG − gF = q beim Laden): innere Schleife an der öffentlichen Grenze j = n − i geteilt statt Vorzeichen-Maske je Produkt | gleiche Ergebnisse, Laufzeit hängt weiter nur von n ab; Valgrind (release und opt0) ohne Meldung |
+
+| | vorher | nachher |
+|---|---|---|
+| Sign Falcon-512 | 5 134 µs | 4 839 µs (−6 %) |
+| Sign Falcon-1024 | 11 566 µs | 10 556 µs (−9 %) |
+| sk laden Falcon-512 | 5 619 µs | 5 149 µs (−8 %) |
+| sk laden Falcon-1024 | 13 030 µs | 11 222 µs (−14 %) |
+
+(Container, gleicher Rechner wie die Tabelle oben; die Werte streuen um
+einige Prozent.)
+
+**Weitere Möglichkeiten, nicht umgesetzt:**
+
+- **Halbe FFT-Darstellung, nicht bitgleich möglich:** Alle FFT-Vektoren
+  speichern n Werte (Abweichung von L8). Mathematisch stehen die Werte in
+  konjugierten Paaren; nur die Hälfte zu rechnen würde FFT, `split_fft`,
+  `merge_fft`, ffSampling und den Baumaufbau etwa halbieren (geschätzt
+  35–45 % schneller bei Sign und Laden). Bitgleich mit Python und C bliebe
+  das aber nur, wenn die Wurzeltabelle exakt symmetrisch wäre
+  (ζ(n, h−1−k) = −conj ζ(n, k) Bit für Bit). Geprüft: 929 von 1023
+  Paaren weichen im letzten Bit ab (Tabelle aus C, mit cos/sin gerundet;
+  ζ(2, 0) hat Realteil 6,1·10⁻¹⁷ statt 0). Python und C rechnen also nicht
+  exakt konjugiert, und eine halbe Darstellung in Rust gäbe andere Bits
+  (andere Signaturen bei gleichem Zufall, Python-Vektoren nur noch mit
+  Toleranz). **Entschieden (04.12.2026): so lassen**; die Bitgleichheit
+  mit Python und C ist wichtiger als der Geschwindigkeitsgewinn.
+- **Prüfsumme nur nach dem Signieren:** Die Prüfung vor dem Signieren ist
+  für die Ausgabe nicht nötig, weil ein veränderter Schlüssel auch nachher
+  noch verändert ist und dann keine Signatur herauskommt. Spart etwa 8 %
+  bei Sign, ändert aber den Fault-Schutz aus 6.2; offen.
+- **Shifts in einem Schritt** (5.3): weiterhin nicht, Entscheidung
+  „so lassen“.
+
 ---
 
 ## 6. Wie wir die Seitenkanalresistenz prüfen
