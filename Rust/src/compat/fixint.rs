@@ -292,13 +292,29 @@ pub(super) mod tests {
 
     pub fn of_i128(v: i128, len: usize) -> Vec<u32> {
         (0..len)
-            .map(|i| if 32 * i < 128 { (v >> (32 * i)) as u32 } else { (v >> 127) as u32 })
+            .map(|i| {
+                if 32 * i < 128 {
+                    (v >> (32 * i)) as u32
+                } else {
+                    (v >> 127) as u32
+                }
+            })
             .collect()
     }
 
     #[test]
     fn small_values() {
-        let vals: [i128; 9] = [0, 1, -1, 5, -7, 1 << 40, -(1 << 50) + 3, i64::MAX as i128, i64::MIN as i128 + 1];
+        let vals: [i128; 9] = [
+            0,
+            1,
+            -1,
+            5,
+            -7,
+            1 << 40,
+            -(1 << 50) + 3,
+            i64::MAX as i128,
+            i64::MIN as i128 + 1,
+        ];
         for &a in &vals {
             for &b in &vals {
                 let (x, y) = (of_i128(a, 3), of_i128(b, 3));
@@ -320,7 +336,10 @@ pub(super) mod tests {
         set_shifted(&mut r, -12345, 37);
         assert_eq!(to_i128(&r), -12345i128 << 37);
         let x = of_i128(0x1234_5678_9abc_def0_1122_3344, 4);
-        assert_eq!(abs_bits64(&x, 4), 0x0123_4567_89ab_cdef_0112_2334u128 as u64);
+        assert_eq!(
+            abs_bits64(&x, 4),
+            0x0123_4567_89ab_cdef_0112_2334u128 as u64
+        );
         assert_eq!(fits(&of_i128(1 << 31, 2), 1), 0);
         assert_eq!(fits(&of_i128(-(1 << 31), 2), 1), 1);
     }

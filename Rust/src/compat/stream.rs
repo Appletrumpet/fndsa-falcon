@@ -126,7 +126,9 @@ mod tests {
         let (mut p, mut x) = (0usize, 1u64);
         let mut seen = [0u32; 9];
         while p + 400 < whole.len() {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             if x >> 63 == 0 {
                 let len = (x >> 40) as usize % 300;
                 let (mut s, mut t) = (vec![0u8; len], vec![0u8; len]);
@@ -138,7 +140,11 @@ mod tests {
             } else {
                 let next = u64::from_be_bytes(whole[p..p + 8].try_into().unwrap());
                 let j = (x >> 32) % 9; // 8: z = u
-                let flip = if j == 8 { 0 } else { ((x >> 8) & 0xFF | 1) << (56 - 8 * j) };
+                let flip = if j == 8 {
+                    0
+                } else {
+                    ((x >> 8) & 0xFF | 1) << (56 - 8 * j)
+                };
                 let z = next ^ flip;
                 let (ua, ub) = (a.ber_u64(z), b.ber_u64(z));
                 assert_eq!(ua < z, ub < z);
@@ -156,9 +162,16 @@ mod tests {
     #[test]
     fn sampler_z_consumes_like_python() {
         let mut multi = 0;
-        for c in load("sampler.sample_integer_gaussian").iter().filter(|c| c.ok()) {
+        for c in load("sampler.sample_integer_gaussian")
+            .iter()
+            .filter(|c| c.ok())
+        {
             let bytes = c.bytes("random");
-            let mut s = Fixed { data: bytes.clone(), pos: 0, multi: 0 };
+            let mut s = Fixed {
+                data: bytes.clone(),
+                pos: 0,
+                multi: 0,
+            };
             s.data.extend_from_slice(&[0; 8]);
             let got = sampler_z(
                 Fpr::from_bits(c.float("mu")),

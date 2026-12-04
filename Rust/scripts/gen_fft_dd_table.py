@@ -36,6 +36,9 @@ def main() -> None:
         "// ζ(n, k) für n = 2h und k < h steht an Index h + k als",
         "// (Re.hi, Re.lo, Im.hi, Im.lo) in IEEE-754-Bits. Index 0 bleibt frei.",
         "",
+        "// Vier Werte je Zeile sind breiter als rustfmt erlaubt; ohne skip",
+        "// stünde jeder Eintrag auf sieben Zeilen.",
+        "#[rustfmt::skip]",
         "pub(super) static ZETA_DD_BITS: [(u64, u64, u64, u64); 1024] = [",
     ]
     for e in entries:

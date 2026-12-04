@@ -601,7 +601,10 @@ pub fn keygen_from_seed(logn: LogN, seed: &[u8; 48]) -> Result<(SigningKey, Veri
 /// der Falcon-Baum nicht in [σmin, σmax] liegt (in C ebenfalls ein Fehler);
 /// `KeygenFailed` nach 5000 Fehlversuchen.
 #[cfg(feature = "compat-keygen")]
-pub fn keygen_compat_from_seed(logn: LogN, seed: &[u8]) -> Result<(SigningKey, VerifyingKey), Error> {
+pub fn keygen_compat_from_seed(
+    logn: LogN,
+    seed: &[u8],
+) -> Result<(SigningKey, VerifyingKey), Error> {
     let params = logn.params().ok_or(Error::UnsupportedLogN)?;
     let _dit = ct::DitGuard::new();
     let mut rng = compat::stream::ShakeStream::new(seed);
@@ -613,7 +616,9 @@ pub fn keygen_compat_from_seed(logn: LogN, seed: &[u8]) -> Result<(SigningKey, V
         .chain(g.iter())
         .chain(big_f.iter())
         .chain(big_g.iter())
-        .fold(0u32, |acc, &x| acc | ((x.wrapping_add(127) as u32) > 254) as u32);
+        .fold(0u32, |acc, &x| {
+            acc | ((x.wrapping_add(127) as u32) > 254) as u32
+        });
     if ct::declassify(out_of_range) != 0 {
         return Err(Error::KeyOutOfRange);
     }

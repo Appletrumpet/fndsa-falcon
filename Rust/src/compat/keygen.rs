@@ -27,7 +27,11 @@ fn sigma_star() -> Fpr {
 }
 
 /// Je Koeffizient die Summe von 4096/n Ziehungen SamplerZ(0, σ*).
-pub(super) fn sample_short_poly(n: usize, params: &Params, rng: &mut impl RandomSource) -> Zeroizing<Vec<i32>> {
+pub(super) fn sample_short_poly(
+    n: usize,
+    params: &Params,
+    rng: &mut impl RandomSource,
+) -> Zeroizing<Vec<i32>> {
     let m = 4096 / n;
     let sigma = sigma_star();
     let mut a = Zeroizing::new(vec![0i32; n]);
@@ -58,14 +62,17 @@ pub(super) fn gram_schmidt_norm(f: &[i32], g: &[i32]) -> (Fpr, u64) {
     // die Verzweigung, die ctgrind in C gefunden hat).
     let first = Fpr::of_i64(nsq).sqrt();
     let q2 = Fpr::of_i64(Q as i64 * Q as i64);
-    let fv: Zeroizing<Vec<Fpr>> = Zeroizing::new(f.iter().map(|&x| Fpr::of_i64(x as i64)).collect());
-    let gv: Zeroizing<Vec<Fpr>> = Zeroizing::new(g.iter().map(|&x| Fpr::of_i64(x as i64)).collect());
+    let fv: Zeroizing<Vec<Fpr>> =
+        Zeroizing::new(f.iter().map(|&x| Fpr::of_i64(x as i64)).collect());
+    let gv: Zeroizing<Vec<Fpr>> =
+        Zeroizing::new(g.iter().map(|&x| Fpr::of_i64(x as i64)).collect());
     let fh = fft(&fv);
     let gh = fft(&gv);
     let mut total = Fpr::ZERO;
     let mut zero = 0u64;
     for k in 0..n {
-        let den = (fh[k].re * fh[k].re + fh[k].im * fh[k].im) + (gh[k].re * gh[k].re + gh[k].im * gh[k].im);
+        let den = (fh[k].re * fh[k].re + fh[k].im * fh[k].im)
+            + (gh[k].re * gh[k].re + gh[k].im * gh[k].im);
         let z = !Fpr::ZERO.lt_mask(den);
         let term = q2 / Fpr::select(z, den, Fpr::ONE);
         total = total + Fpr::select(z, term, Fpr::ZERO);
@@ -132,7 +139,10 @@ mod tests {
             let want = c.ints("out");
             let n = want.len();
             let bytes = c.bytes("random");
-            let mut src = Bytes { data: bytes.clone(), pos: 0 };
+            let mut src = Bytes {
+                data: bytes.clone(),
+                pos: 0,
+            };
             src.data.extend_from_slice(&[0; 8]);
             let got = sample_short_poly(n, params(c.ints("params")[0] as usize), &mut src);
             assert_eq!(&got[..], &ints(&want)[..], "Fall {}", c.index);
@@ -167,10 +177,30 @@ mod tests {
             let n = c.int("n") as usize;
             let mut rng = ShakeStream::new(&c.bytes("seed"));
             let (f, g, big_f, big_g) = generate(n, params(n), &mut rng).expect("Keygen");
-            assert_eq!(&f[..], &ints(&c.ints("key0"))[..], "Fall {} (n = {n}): f", c.index);
-            assert_eq!(&g[..], &ints(&c.ints("key1"))[..], "Fall {} (n = {n}): g", c.index);
-            assert_eq!(&big_f[..], &ints(&c.ints("key2"))[..], "Fall {} (n = {n}): F", c.index);
-            assert_eq!(&big_g[..], &ints(&c.ints("key3"))[..], "Fall {} (n = {n}): G", c.index);
+            assert_eq!(
+                &f[..],
+                &ints(&c.ints("key0"))[..],
+                "Fall {} (n = {n}): f",
+                c.index
+            );
+            assert_eq!(
+                &g[..],
+                &ints(&c.ints("key1"))[..],
+                "Fall {} (n = {n}): g",
+                c.index
+            );
+            assert_eq!(
+                &big_f[..],
+                &ints(&c.ints("key2"))[..],
+                "Fall {} (n = {n}): F",
+                c.index
+            );
+            assert_eq!(
+                &big_g[..],
+                &ints(&c.ints("key3"))[..],
+                "Fall {} (n = {n}): G",
+                c.index
+            );
             checked += 1;
         }
         assert_eq!(checked, 30);

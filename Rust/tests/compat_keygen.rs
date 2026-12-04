@@ -27,7 +27,13 @@ fn load() -> Vec<Case> {
     let mut lines = text.lines().filter(|l| !l.starts_with('#'));
     while let Some(seed) = lines.next() {
         let seed = seed.strip_prefix("seed ").unwrap().to_string();
-        let gmax = lines.next().unwrap().strip_prefix("gmax ").unwrap().parse().unwrap();
+        let gmax = lines
+            .next()
+            .unwrap()
+            .strip_prefix("gmax ")
+            .unwrap()
+            .parse()
+            .unwrap();
         let pk = hex(lines.next().unwrap().strip_prefix("pk ").unwrap());
         let sk = lines.next().unwrap().strip_prefix("sk ").unwrap();
         let sk = (sk != "-").then(|| hex(sk));
@@ -50,7 +56,9 @@ fn same_keys_as_c() {
         match keygen_compat_from_seed(logn, c.seed.as_bytes()) {
             Ok((sk, vk)) => {
                 assert_eq!(vk.to_bytes(), c.pk, "{}: Public Key", c.seed);
-                let want = c.sk.as_ref().unwrap_or_else(|| panic!("{}: C kann sk nicht speichern", c.seed));
+                let want =
+                    c.sk.as_ref()
+                        .unwrap_or_else(|| panic!("{}: C kann sk nicht speichern", c.seed));
                 assert_eq!(&sk.to_bytes()[..], &want[..], "{}: Secret Key", c.seed);
             }
             // C behält den Schlüssel, Rust kann ihn nicht halten (K2)
@@ -61,7 +69,10 @@ fn same_keys_as_c() {
             Err(e) => panic!("{}: {e}", c.seed),
         }
     }
-    let expected = cases.iter().filter(|c| c.sk.is_none() || c.gmax > 127).count();
+    let expected = cases
+        .iter()
+        .filter(|c| c.sk.is_none() || c.gmax > 127)
+        .count();
     assert_eq!(rejected, expected);
 }
 

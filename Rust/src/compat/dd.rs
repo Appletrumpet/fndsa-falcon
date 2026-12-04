@@ -20,7 +20,10 @@ const SPLITTER: Fpr = Fpr::from_bits(0x41A0_0000_0200_0000);
 
 impl Dd {
     pub fn from_fpr(x: Fpr) -> Dd {
-        Dd { hi: x, lo: Fpr::ZERO }
+        Dd {
+            hi: x,
+            lo: Fpr::ZERO,
+        }
     }
 
     /// a + b exakt als hi + lo, für beliebige a, b (Knuth).
@@ -63,7 +66,10 @@ impl Dd {
     }
 
     pub fn neg(self) -> Dd {
-        Dd { hi: -self.hi, lo: -self.lo }
+        Dd {
+            hi: -self.hi,
+            lo: -self.lo,
+        }
     }
 
     pub fn sub(self, b: Dd) -> Dd {
@@ -215,7 +221,9 @@ mod tests {
     fn matches_hardware() {
         let mut x = 7u64;
         let mut next = || {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let m = (x >> 11) as f64 / (1u64 << 53) as f64 + 0.5;
             let e = ((x >> 3) % 600) as i32 - 300;
             let s = if x & 1 == 1 { -1.0 } else { 1.0 };
@@ -228,8 +236,14 @@ mod tests {
             let a = hw::quick(a.0, a.1);
             let b = hw::quick(b.0, b.1);
             let (da, db) = (
-                Dd { hi: f(a.0), lo: f(a.1) },
-                Dd { hi: f(b.0), lo: f(b.1) },
+                Dd {
+                    hi: f(a.0),
+                    lo: f(a.1),
+                },
+                Dd {
+                    hi: f(b.0),
+                    lo: f(b.1),
+                },
             );
             assert_eq!(bits(da.add(db)), hbits(hw::add(a, b)));
             assert_eq!(bits(da.mul(db)), hbits(hw::mul(a, b)));

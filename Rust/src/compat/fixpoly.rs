@@ -26,7 +26,10 @@ pub(super) fn from_ints(out: &mut [u32], len: usize, a: &[i32]) {
 /// Jeden Koeffizienten auf olen Wörter bringen.
 pub(super) fn resize(out: &mut [u32], olen: usize, a: &[u32], alen: usize, m: usize) {
     for i in 0..m {
-        fi::resize(&mut out[i * olen..(i + 1) * olen], &a[i * alen..(i + 1) * alen]);
+        fi::resize(
+            &mut out[i * olen..(i + 1) * olen],
+            &a[i * alen..(i + 1) * alen],
+        );
     }
 }
 
@@ -74,12 +77,29 @@ fn karatsuba(
     for w in out[(2 * h - 1) * olen..2 * h * olen].iter_mut() {
         *w = 0;
     }
-    karatsuba(&mut out[2 * h * olen..], olen, &a[h * aw..], aw, &b[h * bw..], bw, h, deeper);
+    karatsuba(
+        &mut out[2 * h * olen..],
+        olen,
+        &a[h * aw..],
+        aw,
+        &b[h * bw..],
+        bw,
+        h,
+        deeper,
+    );
 
     // mid = (a0 + a1)(b0 + b1) − a0·b0 − a1·b1, zu out ab Index h addiert
     for i in 0..h {
-        fi::add(&mut sa[i * aw..(i + 1) * aw], &a[i * aw..(i + 1) * aw], &a[(h + i) * aw..(h + i + 1) * aw]);
-        fi::add(&mut sb[i * bw..(i + 1) * bw], &b[i * bw..(i + 1) * bw], &b[(h + i) * bw..(h + i + 1) * bw]);
+        fi::add(
+            &mut sa[i * aw..(i + 1) * aw],
+            &a[i * aw..(i + 1) * aw],
+            &a[(h + i) * aw..(h + i + 1) * aw],
+        );
+        fi::add(
+            &mut sb[i * bw..(i + 1) * bw],
+            &b[i * bw..(i + 1) * bw],
+            &b[(h + i) * bw..(h + i + 1) * bw],
+        );
     }
     karatsuba(mid, olen, sa, aw, sb, bw, h, deeper);
     for i in 0..2 * h - 1 {
@@ -88,7 +108,10 @@ fn karatsuba(
         fi::sub_assign(mi, &out[(2 * h + i) * olen..(2 * h + i + 1) * olen]);
     }
     for i in 0..2 * h - 1 {
-        fi::add_assign(&mut out[(h + i) * olen..(h + i + 1) * olen], &mid[i * olen..(i + 1) * olen]);
+        fi::add_assign(
+            &mut out[(h + i) * olen..(h + i + 1) * olen],
+            &mid[i * olen..(i + 1) * olen],
+        );
     }
 }
 
@@ -103,7 +126,15 @@ fn karatsuba_scratch(olen: usize, aw: usize, bw: usize, mut m: usize) -> usize {
 }
 
 /// out = a · b mit xᵐ = −1, Koeffizienten modulo 2^(32·olen).
-pub(super) fn mul(out: &mut [u32], olen: usize, a: &[u32], alen: usize, b: &[u32], blen: usize, m: usize) {
+pub(super) fn mul(
+    out: &mut [u32],
+    olen: usize,
+    a: &[u32],
+    alen: usize,
+    b: &[u32],
+    blen: usize,
+    m: usize,
+) {
     // Operanden mit einem Wort Reserve für die Teilsummen.
     let (aw, bw) = (alen + 1, blen + 1);
     let words = m * aw + m * bw + (2 * m - 1) * olen + karatsuba_scratch(olen, aw, bw, m);
@@ -119,7 +150,11 @@ pub(super) fn mul(out: &mut [u32], olen: usize, a: &[u32], alen: usize, b: &[u32
         for k in 0..m {
             let o = &mut out[k * olen..(k + 1) * olen];
             if k + m < 2 * m - 1 {
-                fi::sub(o, &full[k * olen..(k + 1) * olen], &full[(k + m) * olen..(k + m + 1) * olen]);
+                fi::sub(
+                    o,
+                    &full[k * olen..(k + 1) * olen],
+                    &full[(k + m) * olen..(k + m + 1) * olen],
+                );
             } else {
                 o.copy_from_slice(&full[k * olen..(k + 1) * olen]);
             }
@@ -138,13 +173,18 @@ pub(super) fn field_norm(out: &mut [u32], olen: usize, a: &[u32], alen: usize, m
         let (s0, s1) = rest.split_at_mut(h * olen);
         for i in 0..h {
             a0[i * alen..(i + 1) * alen].copy_from_slice(&a[2 * i * alen..(2 * i + 1) * alen]);
-            a1[i * alen..(i + 1) * alen].copy_from_slice(&a[(2 * i + 1) * alen..(2 * i + 2) * alen]);
+            a1[i * alen..(i + 1) * alen]
+                .copy_from_slice(&a[(2 * i + 1) * alen..(2 * i + 2) * alen]);
         }
         mul(s0, olen, a0, alen, a0, alen, h);
         mul(s1, olen, a1, alen, a1, alen, h);
         fi::add(&mut out[..olen], &s0[..olen], &s1[(h - 1) * olen..h * olen]);
         for i in 1..h {
-            fi::sub(&mut out[i * olen..(i + 1) * olen], &s0[i * olen..(i + 1) * olen], &s1[(i - 1) * olen..i * olen]);
+            fi::sub(
+                &mut out[i * olen..(i + 1) * olen],
+                &s0[i * olen..(i + 1) * olen],
+                &s1[(i - 1) * olen..i * olen],
+            );
         }
     }
     buf.zeroize();
@@ -153,7 +193,10 @@ pub(super) fn field_norm(out: &mut [u32], olen: usize, a: &[u32], alen: usize, m
 /// a(x) → a(x²): h Koeffizienten zu 2h.
 pub(super) fn lift(out: &mut [u32], olen: usize, a: &[u32], alen: usize, h: usize) {
     for i in 0..h {
-        fi::resize(&mut out[2 * i * olen..(2 * i + 1) * olen], &a[i * alen..(i + 1) * alen]);
+        fi::resize(
+            &mut out[2 * i * olen..(2 * i + 1) * olen],
+            &a[i * alen..(i + 1) * alen],
+        );
         for w in out[(2 * i + 1) * olen..(2 * i + 2) * olen].iter_mut() {
             *w = 0;
         }
@@ -181,7 +224,9 @@ mod tests {
     fn mul_matches_schoolbook() {
         let mut x = 3u64;
         let mut rnd = |bits: u32| {
-            x = x.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            x = x
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             ((x >> 1) as i64 >> (63 - bits)) as i128
         };
         for &m in &[1usize, 2, 4, 8, 16, 32, 64, 128] {
@@ -206,7 +251,11 @@ mod tests {
                 let mut out = vec![0u32; m * olen];
                 mul(&mut out, olen, &a, alen, &b, blen, m);
                 for k in 0..m {
-                    assert_eq!(to_i128(&out[k * olen..(k + 1) * olen]), want[k], "m = {m}, k = {k}");
+                    assert_eq!(
+                        to_i128(&out[k * olen..(k + 1) * olen]),
+                        want[k],
+                        "m = {m}, k = {k}"
+                    );
                 }
             }
         }

@@ -29,7 +29,9 @@ pub(super) const KEYGEN_NORM_BOUND: u64 = 16823;
 fn sub_masked(r: &mut [u32], x: &[u32], m: u32) {
     let mut borrow = 0u64;
     for i in 0..r.len() {
-        let d = (r[i] as u64).wrapping_sub((x[i] & m) as u64).wrapping_sub(borrow);
+        let d = (r[i] as u64)
+            .wrapping_sub((x[i] & m) as u64)
+            .wrapping_sub(borrow);
         r[i] = d as u32;
         borrow = (d >> 32) & 1;
     }
@@ -193,7 +195,7 @@ pub(super) fn ct_xgcd(u: &mut [u32], v: &mut [u32], a: &[u32], b: &[u32], bits: 
     }
     let yinv = 0u32.wrapping_sub(yinv);
 
-    let blocks = (2 * bits - 1 + 30) / 31;
+    let blocks = (2 * bits - 1).div_ceil(31);
     for _ in 0..blocks {
         // n = max(len aa, len bb, 64), über Masken
         let la = fi::bit_length(aa);
@@ -446,7 +448,9 @@ fn compute_k(
     fft_scaled(&mut bf_hat, big_f, flen, scale_big, m);
     fft_scaled(&mut bg_hat, big_g, flen, scale_big, m);
     for i in 0..m {
-        let num = bf_hat[i].mul(f_hat[i].adj()).add(bg_hat[i].mul(g_hat[i].adj()));
+        let num = bf_hat[i]
+            .mul(f_hat[i].adj())
+            .add(bg_hat[i].mul(g_hat[i].adj()));
         bf_hat[i].re = num.re.div(denom[i]);
         bf_hat[i].im = num.im.div(denom[i]);
     }
@@ -463,8 +467,12 @@ fn compute_k(
 /// Wörter für k in Runde r: kbits − r·progress Bit (mindestens 31).
 fn k_words(kbits: u32, progress: u32, r: u32) -> usize {
     let shrink = progress as u64 * r as u64;
-    let bits = if shrink + 31 < kbits as u64 { kbits as u64 - shrink } else { 31 };
-    ((bits + 1 + 31) / 32) as usize
+    let bits = if shrink + 31 < kbits as u64 {
+        kbits as u64 - shrink
+    } else {
+        31
+    };
+    (bits + 1).div_ceil(32) as usize
 }
 
 /// Reduce (Alg. 7) mit genau `rounds` Runden, wie `falcon_ct_reduce`.
@@ -494,7 +502,10 @@ fn ct_reduce(
 
     let mut ok = 1u32;
     for i in 0..m {
-        denom[i] = f_hat[i].mul(f_hat[i].adj()).re.add(g_hat[i].mul(g_hat[i].adj()).re);
+        denom[i] = f_hat[i]
+            .mul(f_hat[i].adj())
+            .re
+            .add(g_hat[i].mul(g_hat[i].adj()).re);
         // 0 < hi < ∞ (Fpr kennt kein ∞; Exponent 0x7FF zählt als ungültig)
         let hi = denom[i].hi;
         let pos = (Fpr::ZERO.lt_mask(hi) & 1) as u32;
@@ -504,7 +515,9 @@ fn ct_reduce(
 
     for r in 0..rounds {
         let klen = k_words(kbits, progress, r);
-        ok &= compute_k(&mut k, klen, &f_hat, &g_hat, &denom, scale_f, big_f, big_g, big_len, m);
+        ok &= compute_k(
+            &mut k, klen, &f_hat, &g_hat, &denom, scale_f, big_f, big_g, big_len, m,
+        );
         fp::mul(&mut product, big_len, &k, klen, f, flen, m);
         fp::sub_assign(big_f, &product, big_len, m);
         fp::mul(&mut product, big_len, &k, klen, g, flen, m);
@@ -512,7 +525,9 @@ fn ct_reduce(
     }
     // Konvergiert: ein weiteres k ist 0.
     let klen = k_words(kbits, progress, rounds);
-    ok &= compute_k(&mut k, klen, &f_hat, &g_hat, &denom, scale_f, big_f, big_g, big_len, m);
+    ok &= compute_k(
+        &mut k, klen, &f_hat, &g_hat, &denom, scale_f, big_f, big_g, big_len, m,
+    );
     let acc = k[..m * klen].iter().fold(0u32, |a, &w| a | w);
     ok & (1 - nonzero32(acc))
 }
@@ -573,14 +588,18 @@ fn plan_levels(depth: usize, n: usize, norm_bound: u64) -> [Level; MAX_DEPTH] {
         let low = lv[d + 1].rbits;
         let pre = low + big_b + lm + 1;
         let kbits = low + lm + K_SLACK;
-        let work = if kbits + big_b + lm > pre { kbits + big_b + lm } else { pre };
+        let work = if kbits + big_b + lm > pre {
+            kbits + big_b + lm
+        } else {
+            pre
+        };
         let progress = if lv[d].m == 2 { PROGRESS_M2 } else { PROGRESS };
         let l = &mut lv[d];
         l.wlen = words(work + 2);
         l.kbits = kbits;
         l.klen = words(kbits + 1);
         l.progress = progress;
-        l.rounds = (low + lm + progress - 1) / progress + 1;
+        l.rounds = (low + lm).div_ceil(progress) + 1;
     }
     lv
 }
@@ -646,8 +665,12 @@ pub(super) fn ct_solve_ntru(
     let mut ok = le_u64(norm_sq(f), norm_bound) & le_u64(norm_sq(g), norm_bound);
 
     // Feldnormen aller Tiefen.
-    let mut fs: Vec<Zeroizing<Vec<u32>>> = (0..=depth).map(|d| Zeroizing::new(vec![0u32; lv[d].m * lv[d].fglen])).collect();
-    let mut gs: Vec<Zeroizing<Vec<u32>>> = (0..=depth).map(|d| Zeroizing::new(vec![0u32; lv[d].m * lv[d].fglen])).collect();
+    let mut fs: Vec<Zeroizing<Vec<u32>>> = (0..=depth)
+        .map(|d| Zeroizing::new(vec![0u32; lv[d].m * lv[d].fglen]))
+        .collect();
+    let mut gs: Vec<Zeroizing<Vec<u32>>> = (0..=depth)
+        .map(|d| Zeroizing::new(vec![0u32; lv[d].m * lv[d].fglen]))
+        .collect();
     fp::from_ints(&mut fs[0], lv[0].fglen, f);
     fp::from_ints(&mut gs[0], lv[0].fglen, g);
     for d in 0..depth {
@@ -705,12 +728,39 @@ pub(super) fn ct_solve_ntru(
         let (fwv, gwv) = (&mut fw[..m * up.wlen], &mut gw[..m * up.wlen]);
         fp::lift(&mut lift[..m * low.rlen], low.rlen, &fr, low.rlen, m / 2);
         fp::galois_conjugate(&mut conj[..m * up.fglen], up.fglen, &gs[d - 1], up.fglen, m);
-        fp::mul(fwv, up.wlen, &lift[..m * low.rlen], low.rlen, &conj[..m * up.fglen], up.fglen, m);
+        fp::mul(
+            fwv,
+            up.wlen,
+            &lift[..m * low.rlen],
+            low.rlen,
+            &conj[..m * up.fglen],
+            up.fglen,
+            m,
+        );
         fp::lift(&mut lift[..m * low.rlen], low.rlen, &gr, low.rlen, m / 2);
         fp::galois_conjugate(&mut conj[..m * up.fglen], up.fglen, &fs[d - 1], up.fglen, m);
-        fp::mul(gwv, up.wlen, &lift[..m * low.rlen], low.rlen, &conj[..m * up.fglen], up.fglen, m);
+        fp::mul(
+            gwv,
+            up.wlen,
+            &lift[..m * low.rlen],
+            low.rlen,
+            &conj[..m * up.fglen],
+            up.fglen,
+            m,
+        );
 
-        ok &= ct_reduce(&fs[d - 1], &gs[d - 1], up.fglen, fwv, gwv, up.wlen, up.kbits, up.progress, m, up.rounds);
+        ok &= ct_reduce(
+            &fs[d - 1],
+            &gs[d - 1],
+            up.fglen,
+            fwv,
+            gwv,
+            up.wlen,
+            up.kbits,
+            up.progress,
+            m,
+            up.rounds,
+        );
         for i in 0..m {
             ok &= fi::fits(&fwv[i * up.wlen..(i + 1) * up.wlen], up.rlen);
             ok &= fi::fits(&gwv[i * up.wlen..(i + 1) * up.wlen], up.rlen);
@@ -722,6 +772,17 @@ pub(super) fn ct_solve_ntru(
         }
     }
 
-    ok &= finish_top(&mut big_f, &mut big_g, &fr, &gr, &fs[0], &gs[0], lv[0].rlen, lv[0].fglen, n, q);
+    ok &= finish_top(
+        &mut big_f,
+        &mut big_g,
+        &fr,
+        &gr,
+        &fs[0],
+        &gs[0],
+        lv[0].rlen,
+        lv[0].fglen,
+        n,
+        q,
+    );
     (big_f, big_g, ok)
 }
