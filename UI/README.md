@@ -46,10 +46,13 @@ Schnittstelle in `engines.js`, für alle drei gleich:
 - `verify(pk, sig, msg, runs)`: Prüfbericht mit Ergebnis, Fehlerschritt,
   Norm, Schranke und mittlerer Laufzeit.
 
-C und Python bekommen ihren Zufall als SHAKE-256-Strom über dem Seed und
-erzeugen daraus bitgleiche Schlüssel. Rust erzeugt Schlüssel wie die
-Referenzimplementierung (NIST-KAT) und kommt deshalb auf einen anderen
-Schlüssel; Signaturen prüfen alle drei gegenseitig.
+Alle drei bekommen ihren Zufall als SHAKE-256-Strom über dem Seed und
+erzeugen daraus bitgleiche Schlüssel. Rust nutzt dafür den C-kompatiblen
+Keygen (`keygen_compat_from_seed`, Feature `compat-keygen`, siehe
+`Rust/COMPAT-PLAN.md`), nicht den Standard-Keygen wie die Referenz
+(NIST-KAT). Selten (etwa jeder hundertste Seed) hat der Schlüssel |F| oder
+|G| > 127: C und Python behalten ihn, Rust meldet einen Fehler. Signaturen
+prüfen alle drei gegenseitig.
 
 Nur zur Vorführung: Auf WebAssembly gelten die Prüfungen der konstanten
 Laufzeit nicht, und Pyodide ist um ein Vielfaches langsamer als natives

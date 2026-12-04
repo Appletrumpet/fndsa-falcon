@@ -757,11 +757,11 @@ async function runCompare() {
   if (same('c', 'python') && same('rust', 'c')) {
     line.className = 'ok';
     line.textContent = '✓ alle drei erzeugen denselben Public Key';
-  } else if (same('c', 'python')) {
+  } else if (same('c', 'python') && !results.rust) {
     line.className = 'ok';
     line.textContent = '✓ C und Python: bitgleicher Public Key';
     note.textContent =
-      'Rust erzeugt Schlüssel wie die Referenzimplementierung (NIST-KAT-kompatibel) und kommt deshalb aus demselben Seed zu einem anderen Schlüssel.';
+      'Rust hat für diesen Seed keinen Schlüssel: |F| oder |G| ist grösser als 127. C und Python behalten so einen Schlüssel, Rust verwirft ihn wie die Referenz.';
   } else {
     line.className = done.length >= 2 ? 'bad' : '';
     line.textContent = done.length >= 2 ? '✕ unterschiedliche Public Keys' : 'zu wenige Ergebnisse';

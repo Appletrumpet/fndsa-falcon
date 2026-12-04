@@ -9,12 +9,17 @@
 //! Bytes übergeben: 48 Bytes Seed für Keygen, mindestens 32 Bytes für jedes
 //! Sign (daraus ein SHAKE256-Strom).
 //!
+//! Keygen über `keygen_compat_from_seed` (Feature `compat-keygen`,
+//! COMPAT-PLAN.md): Aus demselben Seed entsteht derselbe Schlüssel wie in
+//! der C- und der Python-Hülle der Oberfläche. Nicht die NIST-KAT-Schlüssel;
+//! die KAT-Fälle der Oberfläche kommen aus `examples/export_kat_json.rs`.
+//!
 //! **Nur zur Vorführung:** Auf `wasm32` gibt es keine Optimierungsbarriere
 //! in Assembler (Rückfall `black_box`, PLAN.md 3.2), die Prüfungen der
 //! konstanten Laufzeit (PLAN.md §6) gelten für x86-64 und aarch64. Der
 //! Secret Key liegt im Speicher der Seite und wird beim Verwerfen gelöscht.
 
-use fndsa::{keygen_from_seed, LogN, Signature, SigningKey, VerifyStep, VerifyingKey};
+use fndsa::{keygen_compat_from_seed, Error, LogN, Signature, SigningKey, VerifyStep, VerifyingKey};
 use rand_core::{CryptoRng, RngCore};
 use sha3::digest::{ExtendableOutput, Update, XofReader};
 use wasm_bindgen::prelude::*;
@@ -129,13 +134,19 @@ pub struct Signer {
 }
 
 impl Signer {
-    /// Keygen aus genau 48 Bytes Seed; logn 9 (Falcon-512) oder 10.
+    /// Keygen aus genau 48 Bytes Seed; logn 9 (Falcon-512) oder 10. Wie C
+    /// und Python (gleicher Seed, gleicher Schlüssel).
     pub fn generate(logn: u32, seed: &[u8]) -> Result<Signer, String> {
-        let seed: &[u8; 48] = seed
-            .try_into()
-            .map_err(|_| format!("Seed muss 48 Bytes lang sein, nicht {}", seed.len()))?;
+        if seed.len() != 48 {
+            return Err(format!("Seed muss 48 Bytes lang sein, nicht {}", seed.len()));
+        }
         let logn = LogN::new(logn).map_err(|e| e.to_string())?;
-        let (sk, pk) = keygen_from_seed(logn, seed).map_err(|e| e.to_string())?;
+        let (sk, pk) = keygen_compat_from_seed(logn, seed).map_err(|e| match e {
+            // C und Python behalten diesen Schlüssel (COMPAT-PLAN.md, K2)
+            Error::KeyOutOfRange => "Schlüssel aus diesem Seed hat |F| oder |G| > 127;                  C und Python behalten ihn, Rust nicht (wie die Referenz).                  Bitte neuen Seed versuchen."
+                .to_string(),
+            e => e.to_string(),
+        })?;
         Ok(Signer {
             sk,
             pk: pk.to_bytes(),

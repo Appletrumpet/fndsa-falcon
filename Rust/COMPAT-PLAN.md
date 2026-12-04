@@ -1,7 +1,7 @@
 # Plan: Keygen in Rust mit denselben Schlüsseln wie C und Python
 
-Stand: 3.12.2026. Umgesetzt (Phasen 1–5), Ergebnisse in Abschnitt 11;
-Phase 7 (Oberfläche) ist noch offen.
+Stand: 4.12.2026. Umgesetzt (Phasen 1–5 und 7), Ergebnisse in
+Abschnitt 11.
 
 Ziel: Ein zweiter Keygen-Weg in Rust, der aus demselben Seed **byte-genau
 denselben Schlüssel** (f, g, F, G, h) erzeugt wie `falcon_keygen` in C und
@@ -260,5 +260,10 @@ Modul, nur mit Feature übersetzt, kein gemeinsamer Keygen-Code.
 - Ohne das Feature ändert sich nichts: alle bisherigen Tests unverändert
   grün.
 
-Noch offen: Phase 7 (Feature in `Rust/wasm` einschalten, `UI/README.md`
-anpassen) und eine Messung nach Messprotokoll.
+**Phase 7 (4.12.2026):** `Rust/wasm` nutzt `keygen_compat_from_seed`.
+Im Vergleich der Oberfläche zeigen Rust, C und Python bei Falcon-512 und
+Falcon-1024 denselben Public Key, 9 von 9 gegenseitigen Prüfungen gültig
+(Chrome-Pane der Desktop-App, lokaler Server). Für den seltenen Fall K2
+zeigt die Oberfläche einen Hinweis statt eines anderen Schlüssels.
+
+Noch offen: eine Messung nach Messprotokoll.
